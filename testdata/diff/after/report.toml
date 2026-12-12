@@ -1,0 +1,9 @@
+[report]
+title = "Weekly report"
+include_total = true
+max_entries = 25
+show_heading_rule = true
+
+[output]
+format = "text"
+destination = "stdout"

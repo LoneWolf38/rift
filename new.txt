@@ -1,0 +1,4 @@
+Project: rexdiff
+Status: ready
+Output: dedicated Rex pane
+Color: enabled
