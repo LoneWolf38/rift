@@ -1,94 +1,134 @@
 package main
 
 import (
-	"errors"
-	"os"
-	"os/exec"
+	"bytes"
+	"context"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
-func TestCLIPathsAndInternalPane(t *testing.T) {
+func TestCLIParsesDiffModes(t *testing.T) {
 	for _, test := range []struct {
 		args    []string
-		command string
 		paths   []string
+		cached  bool
+		noIndex bool
+		local   bool
+		revs    []string
+		session string
 	}{
-		{[]string{"--no-index", "old name", "new name"}, "rexdiff", []string{"old name", "new name"}},
-		{[]string{"diff", "--no-index", "--", "-old", "--help"}, "diff", []string{"-old", "--help"}},
-		{[]string{"merge", "--", "subdir/--conflict"}, "merge", []string{"subdir/--conflict"}},
-		{[]string{"_pane", "/private/tmp/socket", "result"}, "_pane", nil},
+		{args: []string{"diff"}},
+		{args: []string{"diff", "--cached"}, cached: true},
+		{args: []string{"diff", "--", "src", "README.md"}, paths: []string{"src", "README.md"}},
+		{args: []string{"diff", "--rev", "main", "feature"}, revs: []string{"main", "feature"}},
+		{args: []string{"diff", "--rev", "v1", "v2", "--", "api/"}, revs: []string{"v1", "v2"}, paths: []string{"api/"}},
+		{args: []string{"diff", "old name", "new name"}, paths: []string{"old name", "new name"}, local: true},
+		{args: []string{"--session", "demo", "diff", "old name", "new", "--", "-third"},
+			paths: []string{"old name", "new", "-third"}, local: true, session: "demo"},
+		{args: []string{"diff", "--session", "demo", "--cached"}, cached: true, session: "demo"},
+		{args: []string{"diff", "--no-index", "old name", "new name"}, paths: []string{"old name", "new name"}, noIndex: true},
+		{args: []string{"diff", "--no-index", "--", "-old", "--help"}, paths: []string{"-old", "--help"}, noIndex: true},
 	} {
-		options, _, err := parseCLI(test.args)
-		if err != nil || options.command != test.command || !slices.Equal(options.paths, test.paths) || options.help {
-			t.Errorf("%v: got %#v, %v", test.args, options, err)
-		}
-		if test.command == "_pane" && (options.socket != "/private/tmp/socket" || options.role != "result") {
-			t.Errorf("wrong pane arguments: %#v", options)
+		options, err := parseCLI(test.args)
+		if err != nil || options.command != "diff" || !slices.Equal(options.paths, test.paths) ||
+			options.cached != test.cached || options.noIndex != test.noIndex || options.localFiles != test.local ||
+			!slices.Equal(options.revs, test.revs) || options.session != test.session {
+			t.Errorf("%q: got %#v, %v", test.args, options, err)
 		}
 	}
 }
 
-func TestCLIHelpAndUsageErrors(t *testing.T) {
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+func TestCLIParsesMerge(t *testing.T) {
+	for _, test := range []struct {
+		args  []string
+		paths []string
+	}{
+		{[]string{"merge"}, nil},
+		{[]string{"merge", "--", "subdir/--conflict"}, []string{"subdir/--conflict"}},
+		{[]string{"merge", "--session", "demo", "--", "a b.go"}, []string{"a b.go"}},
+	} {
+		options, err := parseCLI(test.args)
+		if err != nil || options.command != "merge" || !slices.Equal(options.paths, test.paths) {
+			t.Errorf("%q: got %#v, %v", test.args, options, err)
+		}
 	}
+}
+
+func TestCLIUsageErrors(t *testing.T) {
 	for _, test := range []struct {
 		args []string
-		code int
 		want string
 	}{
-		{[]string{"--help"}, 0, "Resolve unmerged files"},
-		{[]string{"compare", "--help"}, 0, "rexdiff compare BASE [TIP]"},
-		{[]string{"merge", "-h"}, 0, "-- PATH"},
-		{[]string{"raw", "--no-index", "--", "old", "new"}, 2, "No subcommand"},
-		{[]string{"compare", "main", "tip", "extra"}, 2, "Unexpected argument"},
-		{[]string{"commit", "HEAD", "extra"}, 2, "Unexpected argument"},
-		{[]string{"--missing-flag"}, 2, "Unknown arguments"},
-		{[]string{"--session", "--"}, 2, "--session requires"},
-		{[]string{"--rev", "HEAD"}, 2, "--rev requires"},
-		{[]string{"--cached", "--cached"}, 2, "use one comparison mode"},
+		{[]string{"diff", "old"}, "at least two files"},
+		{[]string{"diff", "--rev", "HEAD"}, "--rev requires two revisions"},
+		{[]string{"diff", "--cached", "--no-index", "a", "b"}, "none of the others can be"},
+		{[]string{"diff", "--cached", "a", "b"}, "use -- before path filters"},
+		{[]string{"diff", "--no-index", "a"}, "--no-index requires two files"},
+		{[]string{"diff", "--session", "", "--cached"}, "--session requires one session"},
+		{[]string{"merge", "a.go"}, "put the file after --"},
+		{[]string{"merge", "--", "a.go", "b.go"}, "one path after --"},
+		{[]string{"commit"}, "unknown command"},
+		{[]string{"compare", "main"}, "unknown command"},
+		{[]string{"_pane", "/tmp/s", "result"}, "unknown command"},
+		{[]string{"--missing-flag"}, "unknown flag"},
 	} {
-		command := exec.CommandContext(t.Context(), executable, append([]string{"-test.run=^TestCLIProcess$", "--"}, test.args...)...)
-		command.Env = append(os.Environ(), "REXDIFF_TEST_CLI=1")
-		out, err := command.CombinedOutput()
-		code := 0
-		if err != nil {
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) {
-				t.Fatal(err)
+		code, err := executeCLI(context.Background(), test.args, func(context.Context, cliOptions) error {
+			t.Errorf("%q ran despite a usage error", test.args)
+			return nil
+		}, quiet)
+		if code != 2 || err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%q: code %d, error %v; want status 2 and %q", test.args, code, err, test.want)
+		}
+	}
+}
+
+func TestCLIHelpVersionAndCompletion(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want []string
+		not  []string
+	}{
+		{[]string{}, []string{"diff", "merge", "completion"}, []string{"_pane", "  commit ", "  compare "}},
+		{[]string{"--help"}, []string{"Available Commands", "--session"}, []string{"_pane"}},
+		{[]string{"diff", "--help"}, []string{"--cached", "--rev", "--no-index", "rexdiff diff [OLD NEW...] [-- PATH...]"}, nil},
+		{[]string{"merge", "-h"}, []string{"-- FILE"}, []string{"--cached"}},
+		{[]string{"--version"}, []string{"rexdiff version"}, nil},
+		{[]string{"completion", "bash"}, []string{"bash completion"}, nil},
+	} {
+		var out bytes.Buffer
+		code, err := executeCLI(context.Background(), test.args, func(context.Context, cliOptions) error {
+			t.Errorf("%q ran a command", test.args)
+			return nil
+		}, func(root *cobra.Command) { root.SetOut(&out); root.SetErr(&out) })
+		if code != 0 || err != nil {
+			t.Errorf("%q: code %d, error %v", test.args, code, err)
+		}
+		for _, want := range test.want {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%q: output lacks %q:\n%s", test.args, want, out.String())
 			}
-			code = exit.ExitCode()
 		}
-		if code != test.code || !strings.Contains(string(out), test.want) || strings.Contains(string(out), "_pane") {
-			t.Errorf("%v: code %d, output %q", test.args, code, out)
-		}
-		if test.code == 0 && test.args[0] == "merge" && strings.Contains(string(out), "--cached") {
-			t.Errorf("merge help advertised a diff flag: %q", out)
+		for _, not := range test.not {
+			if strings.Contains(out.String(), not) {
+				t.Errorf("%q: output mentions %q", test.args, not)
+			}
 		}
 	}
 }
 
-func TestCLILocalDiffOperands(t *testing.T) {
-	options, _, err := parseCLI([]string{"--session", "demo", "diff", "old name", "new", "--", "-third"})
-	if err != nil || !options.localFiles || options.noIndex || options.session != "demo" ||
-		!slices.Equal(options.paths, []string{"old name", "new", "-third"}) {
-		t.Fatalf("local diff operands: %#v, %v", options, err)
-	}
-	options, _, err = parseCLI([]string{"diff", "--", "src", "README.md"})
-	if err != nil || options.localFiles || !slices.Equal(options.paths, []string{"src", "README.md"}) {
-		t.Fatalf("Git path filters: %#v, %v", options, err)
-	}
-	if _, _, err := parseCLI([]string{"diff", "old"}); err == nil {
-		t.Fatal("single file accepted")
+func TestCLIExitStatusFromCommand(t *testing.T) {
+	code, err := executeCLI(context.Background(), []string{"diff"}, func(context.Context, cliOptions) error {
+		return exitError{code: 1}
+	}, quiet)
+	if code != 1 || err != nil {
+		t.Fatalf("silent status 1 became %d, %v", code, err)
 	}
 }
 
-func TestCLIProcess(t *testing.T) {
-	if os.Getenv("REXDIFF_TEST_CLI") == "1" {
-		os.Args = append([]string{"rexdiff"}, os.Args[3:]...)
-		main()
-	}
+func quiet(root *cobra.Command) {
+	root.SetOut(discard{})
+	root.SetErr(discard{})
 }

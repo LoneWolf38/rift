@@ -8,10 +8,9 @@ import (
 )
 
 func TestViewerFloatsInCenteredLayer(t *testing.T) {
-	path := "/tmp/rexdiff socket"
 	window := "window:caller"
-	args, err := viewerLayerArgs("session:1", &window, "/tmp/bin/rexdiff", "/tmp/work tree", path,
-		[]paneRole{beforePane, afterPane})
+	argv := []string{"/usr/bin/env", "REXDIFF_INLINE=1", "/tmp/bin/rexdiff", "diff"}
+	args, err := viewerLayerArgs("session:1", &window, terminalLayout("rexdiff", "/tmp/work tree", argv))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,20 +18,22 @@ func TestViewerFloatsInCenteredLayer(t *testing.T) {
 		args.Bounds != [4]float64{0.05, 0.05, 0.9, 0.9} || args.Focus == nil || !*args.Focus {
 		t.Fatalf("wrong floating layer placement: %#v", args)
 	}
-	var split rexSplit
-	if err := json.Unmarshal(args.Layout["split"], &split); err != nil {
+	var block rexTerminal
+	if err := json.Unmarshal(args.Layout["block"], &block); err != nil {
 		t.Fatal(err)
 	}
-	if split.Direction != "horizontal" || split.Ratio != 0.5 || split.Before.Block == nil || split.After.Block == nil {
-		t.Fatalf("expected two equal side-by-side terminal panes: %#v", split)
+	if !reflect.DeepEqual(block.Options.Command, argv) || block.Options.Cwd != "/tmp/work tree" ||
+		block.Options.Shell != "none" || block.Options.Login {
+		t.Fatalf("wrong launch options: %#v", block)
 	}
-	for i, block := range []*rexTerminal{split.Before.Block, split.After.Block} {
-		role := []paneRole{beforePane, afterPane}[i]
-		wantCommand := []string{"/tmp/bin/rexdiff", "_pane", path, string(role)}
-		if block.Label != role.label() || !reflect.DeepEqual(block.Options.Command, wantCommand) ||
-			block.Options.Cwd != "/tmp/work tree" || block.Options.Shell != "none" || block.Options.Login {
-			t.Fatalf("wrong launch options for %s: %#v", role, block)
-		}
+}
+
+func TestMergePanesStartFromEnvironment(t *testing.T) {
+	layout := viewerLayout("/tmp/bin/rexdiff", "/tmp/w", "/tmp/s.sock", mergeRoles)
+	result := layout.Split.After.Block
+	want := []string{"/usr/bin/env", "REXDIFF_PANE=result", "REXDIFF_SOCKET=/tmp/s.sock", "/tmp/bin/rexdiff"}
+	if result == nil || !reflect.DeepEqual(result.Options.Command, want) {
+		t.Fatalf("Result pane launch = %#v", result)
 	}
 }
 
@@ -41,12 +42,15 @@ func TestDefaultCommandUsesInteractiveDiff(t *testing.T) {
 	fixtureGit(t, dir, "init", "-q")
 	t.Chdir(dir)
 	t.Setenv("REX_BLOCK", "")
-	if code, err := run(t.Context(), nil); code != 0 || err != nil {
+	// Keep the viewer out of this terminal: with a Rex server set, rexdiff tries to open a layer.
+	t.Setenv("REX_SERVER", "unix:///nonexistent/rex.sock")
+	t.Setenv(envInline, "")
+	if code, err := executeCLI(t.Context(), []string{"diff"}, run, quiet); code != 0 || err != nil {
 		t.Fatalf("expected an empty Git comparison before connecting to Rex, got %d, %v", code, err)
 	}
 	writeFixture(t, dir, "file.go", "package example\n")
 	fixtureGit(t, dir, "add", "file.go")
-	if code, err := run(t.Context(), []string{"--cached"}); code != 1 || err == nil || os.IsNotExist(err) {
+	if code, err := executeCLI(t.Context(), []string{"diff", "--cached"}, run, quiet); code != 1 || err == nil || os.IsNotExist(err) {
 		t.Fatalf("expected a Rex target error for the staged change, got %d, %v", code, err)
 	}
 }

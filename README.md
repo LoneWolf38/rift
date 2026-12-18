@@ -20,9 +20,9 @@
 
 ---
 
-rexdiff opens a centered layer over 90% of your current Rex tab with three panes: **Files**, **Before**, and **After**. Lines stay aligned across both sides, and changes get syntax colors plus line and word highlights. Long unchanged stretches are folded. It uses the colors of your Rex theme, and it closes and leaves your tab as it was when you press `q`.
+rexdiff opens a centered layer over 90% of your current Rex tab with a file list and the **Before** and **After** sides of each file, all driven by one cursor. Lines stay aligned, a blue border marks lines leaving Before, a green border marks lines going into After, and `<` and `>` between the sides copy a change across. Unchanged lines are dimmed and long unchanged stretches are folded. It uses the colors of your Rex theme, and it closes and leaves your tab as it was when you press `q`. Outside Rex it runs right in your terminal.
 
-- **Review** unstaged changes, staged changes, a single commit, a branch against its base, or any two snapshots.
+- **Review** unstaged changes, staged changes, or any two revisions.
 - **Compare** any local files, inside or outside a Git repository.
 - **Edit** by copying a block of changes from one side to the other with `h` and `l`, with undo.
 - **Resolve** merge, rebase, and cherry-pick conflicts in a three-pane editor with Vim-style editing.
@@ -33,6 +33,7 @@ Git computes every diff, so what you see matches `git diff`, including hunk labe
 
 - [Requirements](#requirements)
 - [Installation](#installation)
+- [Shell completion](#shell-completion)
 - [Quick start](#quick-start)
 - [Usage](#usage)
 - [Keybindings](#keybindings)
@@ -48,11 +49,11 @@ Git computes every diff, so what you see matches `git diff`, including hunk labe
 
 | Tool | Version | Why |
 | --- | --- | --- |
-| Rex | A running Rex server | rexdiff draws its panes in a Rex layer |
+| Rex | A running Rex server | Floating layers, and the merge editor's panes |
 | Git | Any recent version | Computes diffs and reads the index |
 | Go | 1.27.3 or newer | Builds rexdiff |
 
-rexdiff runs on macOS and Linux. Run it from a terminal inside Rex, which sets `REX_SERVER` and `REX_BLOCK`. You can also target a session explicitly with `--session`.
+rexdiff runs on macOS and Linux. Run it from a terminal inside Rex, which sets `REX_SERVER` and `REX_BLOCK`, or target a session with `--session`. Outside Rex, `rexdiff diff` runs in the current terminal; `rexdiff merge` needs Rex.
 
 ## Installation
 
@@ -80,6 +81,7 @@ go install .
 ### Check the installation
 
 ```sh
+rexdiff --version
 rexdiff --help
 ```
 
@@ -90,60 +92,66 @@ go install github.com/LoneWolf38/rexdiff@latest   # update to the newest version
 rm "$(go env GOPATH)/bin/rexdiff"                  # uninstall
 ```
 
+## Shell completion
+
+rexdiff completes its commands, flags, and branch names for `--rev`.
+
+```sh
+rexdiff completion bash > ~/.local/share/bash-completion/completions/rexdiff   # bash
+rexdiff completion zsh > "${fpath[1]}/_rexdiff"                                 # zsh
+rexdiff completion fish > ~/.config/fish/completions/rexdiff.fish               # fish
+```
+
+Run `rexdiff completion SHELL --help` for other setups.
+
 ## Quick start
 
 In a Rex terminal, inside a Git repository with some edits:
 
 ```sh
-rexdiff
+rexdiff diff
 ```
 
-Pick a file in **Files**. Move through changes with `j` and `k`, or jump between hunks with `[` and `]`. Press `q` to close.
+Move with `j` and `k`, jump between changes with `]` and `[`, and between files with `}` and `{`. Press `q` to close.
 
 ## Usage
 
 ```text
-rexdiff [diff|commit|compare|merge] [--session SESSION] [--cached | --rev OLD NEW | --no-index] [-- PATH...]
+rexdiff diff  [--cached | --rev OLD NEW | --no-index] [--inline] [OLD NEW...] [-- PATH...]
+rexdiff merge [-- FILE]
 ```
+
+Both commands accept `--session SESSION`. Bare `rexdiff` prints help.
 
 | Situation | Command | Before | After |
 | --- | --- | --- | --- |
-| Edits you haven't staged | `rexdiff` | Index (staged) | Working file |
-| What you're about to commit | `rexdiff --cached` | `HEAD` | Index |
-| Only some paths | `rexdiff -- src/ README.md` | depends on mode | depends on mode |
-| One commit | `rexdiff commit [REV]` | First parent | `REV` (default `HEAD`) |
-| A branch, as a pull request would show it | `rexdiff compare BASE [TIP]` | Common ancestor | `TIP` (default `HEAD`) |
-| Two snapshots directly | `rexdiff --rev OLD NEW` | `OLD` | `NEW` |
+| Edits you haven't staged | `rexdiff diff` | Index (staged) | Working file |
+| What you're about to commit | `rexdiff diff --cached` | `HEAD` | Index |
+| Only some paths | `rexdiff diff -- src/ README.md` | depends on mode | depends on mode |
+| Two revisions | `rexdiff diff --rev OLD NEW` | `OLD` | `NEW` |
 | Two or more local files | `rexdiff diff OLD NEW [NEW...]` | `OLD` | Each `NEW` |
-| Two files, status code for scripts | `rexdiff --no-index -- OLD NEW` | `OLD` | `NEW` |
+| Two files, status code for scripts | `rexdiff diff --no-index -- OLD NEW` | `OLD` | `NEW` |
 | Merge, rebase, or cherry-pick conflicts | `rexdiff merge [-- FILE]` | see [Resolving conflicts](#resolving-conflicts) | |
 
 ### Review working-tree changes
 
 ```sh
-rexdiff                    # unstaged changes to tracked files
-rexdiff --cached           # staged changes
-rexdiff -- src/            # limit either one to paths
-rexdiff diff --cached      # the diff subcommand is optional
+rexdiff diff               # unstaged changes to tracked files
+rexdiff diff --cached      # staged changes
+rexdiff diff -- src/       # limit either one to paths
 ```
 
 Changes are read when the viewer opens. Binary, unmerged, and metadata-only changes such as a mode change or rename appear in the file list with a summary.
 
-### Review commits and branches
+### Compare revisions
 
 ```sh
-rexdiff commit                       # HEAD against its first parent
-rexdiff commit v1.2 -- src/          # a tagged commit, limited to src/
-rexdiff compare origin/main          # the current branch since it left origin/main
-rexdiff compare main feature         # feature since it left main
-rexdiff --rev main feature           # the two snapshots, side by side
+rexdiff diff --rev HEAD~1 HEAD            # what the last commit changed
+rexdiff diff --rev v1.4.0 v1.5.0 -- api/  # a release, limited to api/
+rexdiff diff --rev origin/main HEAD       # your branch against origin/main
 ```
 
-- **`commit`** compares a commit with its first parent. For a root commit, every file shows as added.
-- **`compare`** starts from the common ancestor, so changes made only on the base branch after the branches split are left out. This is what a pull request shows.
-- **`--rev`** compares the two snapshots exactly as they are, including changes on both sides.
-
-All three use commits and refs already in your local repository, including remote-tracking refs such as `origin/main`. Run `git fetch` first if you need newer ones.
+`--rev` compares the two snapshots exactly as they are. It uses commits and refs already in your local repository, including remote-tracking refs such as `origin/main`; run `git fetch` first if you need newer ones. To see only what a branch added since it split off, as a pull request shows it, pass the merge base: `rexdiff diff --rev "$(git merge-base main feature)" feature`.
 
 ### Compare local files
 
@@ -153,16 +161,18 @@ rexdiff diff base.conf staging.conf production.conf
 rexdiff diff ./-weird-name.txt other.txt     # use ./ for names that start with a dash
 ```
 
-This works from any directory, inside or outside a Git repository. The first file stays in **Before**. The Files pane lists each remaining file in argument order, and selecting one shows it in **After**. Identical files stay in the list and show **Files are identical**.
+This works from any directory, inside or outside a Git repository. The first file stays in **Before**. The file list shows each remaining file in argument order, and selecting one shows it in **After**. Identical files stay in the list and show **Files are identical**.
 
-### Choose the Rex session
+### Choose where it opens
 
-By default rexdiff opens in the tab of the terminal you run it from. To open it somewhere else, name a session:
+By default rexdiff opens over the tab of the terminal you run it from. To open it in another session, or right in the current terminal instead of a Rex layer:
 
 ```sh
-rexdiff --session my-session
-rexdiff compare main --session review
+rexdiff diff --session my-session
+rexdiff diff --inline
 ```
+
+Outside Rex, the viewer always runs in the current terminal.
 
 ## Keybindings
 
@@ -170,22 +180,24 @@ rexdiff compare main --session review
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, ↓ / ↑ | Move the cursor line in Before and After; select a file in Files |
-| Page Down / Page Up | Move a page |
-| `]` / `[` | Next / previous hunk |
-| ← / → | Scroll the focused code pane sideways |
-| `l` | Copy the change under the cursor from Before to After |
-| `h` | Copy the change under the cursor from After to Before |
+| `j` / `k`, ↓ / ↑ | Move the cursor |
+| Page Down / Page Up, Ctrl+D / Ctrl+U | Move a page |
+| `g` / `G` | First / last row |
+| `]` / `[` | Next / previous change |
+| `}` / `{` | Next / previous file |
+| `l` or `>` | Copy the change under the cursor from Before to After |
+| `h` or `<` | Copy the change under the cursor from After to Before |
 | `u` | Undo the latest copy |
-| Tab / Shift+Tab | Move to the next / previous pane |
+| ← / → | Scroll both sides sideways |
+| Tab | Switch between the file list and the diff (`j`/`k` then pick a file) |
 | `q`, Esc, Ctrl+C | Close the viewer |
 
 | Mouse | Action |
 | --- | --- |
-| Click a file | Show it in Before and After |
+| Click a file | Show it |
 | Click a line | Move the cursor there |
-| Scroll wheel | Scroll both code panes together |
-| **Prev Hunk** / **Next Hunk** | Jump between hunks |
+| Click `<` or `>` | Copy the change under the cursor to that side |
+| Scroll wheel | Scroll the diff or the file list |
 
 ### Merge editor
 
@@ -212,16 +224,16 @@ rexdiff compare main --session review
 
 ## Copying changes between sides
 
-Put the cursor on a change with `j`, `k`, or a click. `l` copies that whole block of changed lines from Before over After, and `h` copies After over Before, like Vim's `dp` and `do`. The file is saved right away and the diff refreshes. `u` restores the file as it was before the latest copy, unless something else has changed it since.
+Put the cursor on a change with `j`, `k`, `]`, or a click. `>` appears between the sides when After can be written, and `<` when Before can. `l` (or `>`) copies that whole block of changed lines from Before over After, and `h` (or `<`) copies After over Before. The file is saved right away, the diff refreshes, and the cursor moves on to the next change. `u` restores the file as it was before the latest copy, unless something else has changed it since.
 
 | Comparison | `l` writes | `h` writes |
 | --- | --- | --- |
 | `rexdiff diff OLD NEW…`, `--no-index` | `NEW` | `OLD` |
-| `rexdiff` (unstaged changes) | The working file, which discards that change | Not available |
-| `--cached`, `--rev`, `commit`, `compare` | Not available | Not available |
+| `rexdiff diff` (unstaged changes) | The working file, which discards that change | Not available |
+| `--cached`, `--rev` | Not available | Not available |
 
 - **Git's index is never changed.** In an unstaged review, `l` discards just that block of your working changes, so it's a block-level `git restore` with undo.
-- **The footer** shows `h←` and `l→` when the current file can be edited.
+- **The footer** shows `l >` and `h <` when the current file can be edited.
 - **Safety checks:** each copy keeps the file's line endings and final newline. Before saving, rexdiff checks that the file still matches what's on screen, and refuses with *File changed on disk* if it doesn't.
 
 ## Resolving conflicts
@@ -250,28 +262,28 @@ The editor handles regular UTF-8 text conflicts, including add/add, with Git's s
 **Review before committing**
 
 ```sh
-rexdiff              # what's still unstaged
+rexdiff diff            # what's still unstaged
 git add -p
-rexdiff --cached     # exactly what the commit will contain
+rexdiff diff --cached   # exactly what the commit will contain
 ```
 
 **Throw away part of your edits, block by block**
 
 ```sh
-rexdiff -- src/handler.go    # put the cursor on a block, press l; u brings it back
+rexdiff diff -- src/handler.go   # put the cursor on a block, press l; u brings it back
 ```
 
 **Review a teammate's branch like a pull request**
 
 ```sh
 git fetch origin
-rexdiff compare origin/main origin/feature/login
+rexdiff diff --rev "$(git merge-base origin/main origin/feature/login)" origin/feature/login
 ```
 
 **See what a release changed in one directory**
 
 ```sh
-rexdiff --rev v1.4.0 v1.5.0 -- api/
+rexdiff diff --rev v1.4.0 v1.5.0 -- api/
 ```
 
 **Sync config files across environments**
@@ -291,7 +303,7 @@ git rebase --continue
 **Use it in a script**
 
 ```sh
-if ! rexdiff --no-index -- expected.txt actual.txt; then
+if ! rexdiff diff --no-index -- expected.txt actual.txt; then
   echo "files differ"
 fi
 ```
@@ -308,10 +320,11 @@ fi
 
 | Message | What to do |
 | --- | --- |
-| `REX_SERVER is unset (run from a Rex terminal)` | Run rexdiff from a terminal inside Rex, or pass `--session`. |
+| `REX_SERVER is unset (run from a Rex terminal)` | `rexdiff merge` needs Rex. Run it from a terminal inside Rex. |
 | `run from a Rex terminal or pass --session` | `REX_BLOCK` isn't set in this shell. Pass `--session NAME`. |
-| `timed out waiting for the Rex panes` | The panes didn't connect within 12 seconds. Check that the Rex server is responsive (`rex ls`) and try again. |
-| `No changes.` | Nothing differs for this mode. Try `--cached`, or check the path filter. |
+| `timed out waiting for the Rex panes` | The merge editor's panes didn't connect within 12 seconds. Check that the Rex server is responsive (`rex ls`) and try again. |
+| `unknown command "commit"` / `"compare"` | These were replaced by `rexdiff diff --rev OLD NEW`. |
+| `No changes.` | Nothing differs for this mode. Try `diff --cached`, or check the path filter. |
 | `open Git repository: …` | Run Git modes inside a repository, or use `rexdiff diff OLD NEW` for plain files. |
 | *File changed on disk* | The file was edited outside rexdiff after the viewer opened. Close and reopen rexdiff. |
 
@@ -325,7 +338,7 @@ go fmt ./...      # format
 go run . --help   # try the CLI without a Rex session
 ```
 
-To try it in Rex, change a tracked file in a Git checkout, run `go install .`, and then run `rexdiff -- path/to/file`. Stage the change and repeat with `rexdiff --cached`. See [AGENTS.md](AGENTS.md) for project conventions.
+To try it, change a tracked file in a Git checkout, run `go install .`, and then run `rexdiff diff -- path/to/file` in Rex, or add `--inline` anywhere. Stage the change and repeat with `rexdiff diff --cached`. See [AGENTS.md](AGENTS.md) for project conventions.
 
 ## License
 

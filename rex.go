@@ -100,34 +100,23 @@ func (layout rexLayout) object() (rex.Object, error) {
 	return object, nil
 }
 
+// viewerLayout places the merge editor's panes: Incoming over Current, beside Result.
 func viewerLayout(executable, cwd, socket string, roles []paneRole) rexLayout {
 	pane := func(role paneRole) rexLayout {
-		return terminalLayout(role.label(), cwd, []string{executable, "_pane", socket, string(role)})
-	}
-	if roles[0] == incomingPane {
-		return rexLayout{Split: &rexSplit{
-			Direction: rex.SplitDirectionVertical, Ratio: 0.47,
-			Before: rexLayout{Split: &rexSplit{
-				Direction: rex.SplitDirectionHorizontal, Ratio: 0.5,
-				Before: pane(incomingPane), After: pane(currentPane),
-			}},
-			After: pane(resultPane),
-		}}
-	}
-	sides := rexLayout{Split: &rexSplit{
-		Direction: rex.SplitDirectionHorizontal, Ratio: 0.5,
-		Before: pane(beforePane), After: pane(afterPane),
-	}}
-	if len(roles) == 2 {
-		return sides
+		return terminalLayout(role.label(), cwd, []string{"/usr/bin/env", envPane + "=" + string(role), envSocket + "=" + socket, executable})
 	}
 	return rexLayout{Split: &rexSplit{
-		Direction: rex.SplitDirectionHorizontal, Ratio: 0.24, Before: pane(filesPane), After: sides,
+		Direction: rex.SplitDirectionVertical, Ratio: 0.47,
+		Before: rexLayout{Split: &rexSplit{
+			Direction: rex.SplitDirectionHorizontal, Ratio: 0.5,
+			Before: pane(incomingPane), After: pane(currentPane),
+		}},
+		After: pane(resultPane),
 	}}
 }
 
-func viewerLayerArgs(session string, window *string, executable, dir, socket string, roles []paneRole) (rex.SessionNewLayerArgs, error) {
-	layout, err := viewerLayout(executable, dir, socket, roles).object()
+func viewerLayerArgs(session string, window *string, layout rexLayout) (rex.SessionNewLayerArgs, error) {
+	object, err := layout.object()
 	if err != nil {
 		return rex.SessionNewLayerArgs{}, err
 	}
@@ -135,7 +124,7 @@ func viewerLayerArgs(session string, window *string, executable, dir, socket str
 	rand.Read(key[:])
 	return rex.SessionNewLayerArgs{
 		SessionID: session, WindowID: window, Bounds: [4]float64{0.05, 0.05, 0.90, 0.90},
-		Layout: layout, Focus: new(true), IdempotencyKey: new(hex.EncodeToString(key[:])),
+		Layout: object, Focus: new(true), IdempotencyKey: new(hex.EncodeToString(key[:])),
 	}, nil
 }
 

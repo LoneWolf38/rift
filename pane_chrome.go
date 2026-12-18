@@ -11,9 +11,9 @@ func (m *paneModel) paneHeader(title, detail string) string {
 	theme := m.theme()
 	tone := toneNeutral
 	switch m.role {
-	case beforePane, currentPane:
+	case currentPane:
 		tone = toneCurrent
-	case afterPane, incomingPane:
+	case incomingPane:
 		tone = toneIncoming
 	case resultPane:
 		tone = toneAccent
@@ -56,76 +56,6 @@ func joinPaneStatus(left, right string, width int) string {
 	return left
 }
 
-func (m *paneModel) paneListRow(badge, text string, selected bool) string {
-	theme := m.theme()
-	row := lipgloss.NewStyle()
-	cursor := "  "
-	if selected {
-		cursor = "› "
-		row = row.Bold(true).Background(lipgloss.Color(theme.selection)).Foreground(lipgloss.Color(theme.text))
-	}
-	prefix := row.Render(cursor)
-	if badge != "" {
-		color := theme.muted
-		switch {
-		case strings.HasPrefix(badge, "A"):
-			color = theme.incoming.ink
-		case strings.HasPrefix(badge, "D"):
-			color = theme.current.ink
-		case badge == "U" || badge == "◆":
-			color = theme.warning.ink
-		}
-		prefix += row.Foreground(lipgloss.Color(color)).Render(badge) + row.Render("  ")
-	}
-	available := m.width - ansi.StringWidth(prefix)
-	if available <= 0 {
-		return ansi.Truncate(prefix, m.width, "")
-	}
-	text = ansi.Truncate(text, available, "…")
-	if selected {
-		text += strings.Repeat(" ", max(0, available-ansi.StringWidth(text)))
-	}
-	return prefix + row.Render(text)
-}
-
-func (m *paneModel) firstVisibleFile() int {
-	return min(max(0, m.selected-m.body.Height()/2), max(0, len(m.files)-m.body.Height()))
-}
-
-func (m *paneModel) diffButtons() []paneButton {
-	if m.role == filesPane {
-		return []paneButton{{Label: "Close", Compact: "Close", Key: "q"}}
-	}
-	if m.hunkCount == 0 {
-		return nil
-	}
-	return []paneButton{
-		{Label: "Prev Hunk", Compact: "Prev", Key: "[", Disabled: !m.prevHunk},
-		{Label: "Next Hunk", Compact: "Next", Key: "]", Disabled: !m.nextHunk, Primary: true, Tone: toneAccent},
-	}
-}
-
-func (m *paneModel) diffClick(x, y int) paneAction {
-	if x < 0 || x >= m.width || y <= 0 || y >= m.height {
-		return paneAction{}
-	}
-	if key := m.buttonAt(x, y); key != "" {
-		return m.keyAction(key)
-	}
-	if m.role == filesPane && y <= m.body.Height() {
-		index := m.firstVisibleFile() + y - 1
-		if index < len(m.files) {
-			return paneAction{Key: "select-file", Step: index}
-		}
-	}
-	if m.role != filesPane && y <= m.body.Height() {
-		if row := m.top + y - 1; row < len(m.rows) {
-			return paneAction{Key: "cursor-to", Step: row}
-		}
-	}
-	return paneAction{}
-}
-
 func (m *paneModel) buttonAt(x, y int) string {
 	if x < 0 || x >= m.width || y <= 0 || y >= m.height {
 		return ""
@@ -142,8 +72,6 @@ func (m *paneModel) buttonAt(x, y int) string {
 		case actions:
 			buttons = m.merge.Actions
 		}
-	} else if y == m.height-1 && m.status == "" {
-		buttons = m.diffButtons()
 	}
 	for _, cell := range paneButtonCells(buttons, m.width) {
 		if !cell.button.Disabled && cell.start <= x && x < cell.end {
@@ -256,4 +184,36 @@ func (m *paneModel) renderPaneButtons(buttons []paneButton, row int) string {
 		result.WriteString(style.Render(cell.label))
 	}
 	return result.String()
+}
+
+func (m *paneModel) paneListRow(badge, text string, selected bool) string {
+	theme := m.theme()
+	row := lipgloss.NewStyle()
+	cursor := "  "
+	if selected {
+		cursor = "› "
+		row = row.Bold(true).Background(lipgloss.Color(theme.selection)).Foreground(lipgloss.Color(theme.text))
+	}
+	prefix := row.Render(cursor)
+	if badge != "" {
+		color := theme.muted
+		switch {
+		case strings.HasPrefix(badge, "A"):
+			color = theme.incoming.ink
+		case strings.HasPrefix(badge, "D"):
+			color = theme.current.ink
+		case badge == "U" || badge == "◆":
+			color = theme.warning.ink
+		}
+		prefix += row.Foreground(lipgloss.Color(color)).Render(badge) + row.Render("  ")
+	}
+	available := m.width - ansi.StringWidth(prefix)
+	if available <= 0 {
+		return ansi.Truncate(prefix, m.width, "")
+	}
+	text = ansi.Truncate(text, available, "…")
+	if selected {
+		text += strings.Repeat(" ", max(0, available-ansi.StringWidth(text)))
+	}
+	return prefix + row.Render(text)
 }

@@ -35,8 +35,8 @@ func TestNoIndexDiff(t *testing.T) {
 	after = strings.Replace(after, "row30 = 30", "row30 = 300", 1)
 	writeFixture(t, dir, old, before)
 	writeFixture(t, dir, new, after)
-	args := []string{"--no-index", "--", old, new}
-	options, _, err := parseCLI(args)
+	args := []string{"diff", "--no-index", "--", old, new}
+	options, err := parseCLI(args)
 	if err != nil {
 		t.Fatal(err)
 	}

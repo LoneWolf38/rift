@@ -8,9 +8,18 @@ import (
 	"syscall"
 )
 
+// Environment variables that tell a rexdiff process Rex started in a pane what to do.
+// They keep internal entry points out of the command line, its help, and completions.
+const (
+	envPane   = "REXDIFF_PANE"   // a merge pane's role
+	envSocket = "REXDIFF_SOCKET" // the merge controller's socket
+	envInline = "REXDIFF_INLINE" // run the diff viewer in this terminal
+	envStatus = "REXDIFF_STATUS" // where the inline viewer records its exit status
+)
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code, err := run(ctx, os.Args[1:])
+	code, err := start(ctx, os.Args[1:])
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "rexdiff:", err)
@@ -18,44 +27,27 @@ func main() {
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string) (int, error) {
-	options, parser, err := parseCLI(args)
-	if err != nil {
-		return 2, err
-	}
-	if options.help {
-		return 0, showCLIHelp(parser, os.Stdout)
-	}
-	switch options.command {
-	case "_pane":
-		if err := runPane(ctx, options.socket, paneRole(options.role)); err != nil {
+func start(ctx context.Context, args []string) (int, error) {
+	if role := os.Getenv(envPane); role != "" {
+		if err := runPane(ctx, os.Getenv(envSocket), paneRole(role)); err != nil {
 			return 1, err
 		}
 		return 0, nil
+	}
+	return executeCLI(ctx, args, run, nil)
+}
+
+func run(ctx context.Context, options cliOptions) error {
+	var code int
+	var err error
+	switch options.command {
 	case "merge":
-		return runMerge(ctx, options.diffOptions)
+		code, err = runMerge(ctx, options.diffOptions)
+	default:
+		code, err = runDiff(ctx, options.diffOptions)
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return 1, err
+	if code != 0 || err != nil {
+		return exitError{code: max(code, 1), err: err}
 	}
-	files, err := loadDiff(ctx, dir, options.diffOptions)
-	if err != nil {
-		return 1, err
-	}
-	if len(files) == 0 {
-		fmt.Println("No changes.")
-		return 0, nil
-	}
-	roles := []paneRole{filesPane, beforePane, afterPane}
-	if options.noIndex {
-		roles = roles[1:]
-	}
-	if err := openViewer(ctx, dir, options.diffOptions, files, roles); err != nil {
-		return 1, err
-	}
-	if options.noIndex {
-		return 1, nil
-	}
-	return 0, nil
+	return nil
 }

@@ -16,11 +16,11 @@ import (
 )
 
 type diffOptions struct {
-	review     string
 	session    string
 	cached     bool
 	noIndex    bool
 	localFiles bool
+	inline     bool
 	revs       []string
 	paths      []string
 }
@@ -69,21 +69,12 @@ func loadDiff(ctx context.Context, dir string, options diffOptions) ([]diffFile,
 	args := []string{"-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false"}
 	command := []string{"diff"}
 	var revisions []string
-	if options.review != "" {
-		args = append(args, "--no-lazy-fetch")
-		var err error
-		command, revisions, err = reviewDiffEndpoints(ctx, dir, options)
+	for _, rev := range options.revs {
+		tree, err := resolveRevision(ctx, dir, rev, "tree")
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		for _, rev := range options.revs {
-			tree, err := resolveRevision(ctx, dir, rev, "tree")
-			if err != nil {
-				return nil, err
-			}
-			revisions = append(revisions, tree)
-		}
+		revisions = append(revisions, tree)
 	}
 	args = append(args, command...)
 	args = append(args,
@@ -101,43 +92,9 @@ func loadDiff(ctx context.Context, dir string, options diffOptions) ([]diffFile,
 	args = append(args, options.paths...)
 	output, err := gitOutput(ctx, dir, false, args...)
 	if err != nil {
-		if options.review == "compare" {
-			return nil, fmt.Errorf("compare %q with %q from their merge base: %w", options.revs[0], options.revs[1], err)
-		}
 		return nil, err
 	}
 	return parseDiff(output)
-}
-
-func reviewDiffEndpoints(ctx context.Context, dir string, options diffOptions) ([]string, []string, error) {
-	var commits []string
-	for _, rev := range options.revs {
-		commit, err := resolveRevision(ctx, dir, rev, "commit", "--no-lazy-fetch")
-		if err != nil {
-			return nil, nil, err
-		}
-		commits = append(commits, commit)
-	}
-	if options.review == "compare" {
-		return []string{"diff", "--merge-base"}, commits, nil
-	}
-
-	// Read the commit object so a shallow boundary is not mistaken for a root.
-	data, err := gitOutput(ctx, dir, false, "--no-lazy-fetch", "cat-file", "commit", commits[0])
-	if err != nil {
-		return nil, nil, fmt.Errorf("read commit %q: %w", options.revs[0], err)
-	}
-	headers, _, _ := bytes.Cut(data, []byte("\n\n"))
-	for line := range bytes.SplitSeq(headers, []byte{'\n'}) {
-		if parent, ok := bytes.CutPrefix(line, []byte("parent ")); ok {
-			resolved, err := resolveRevision(ctx, dir, string(parent), "commit", "--no-lazy-fetch")
-			if err != nil {
-				return nil, nil, fmt.Errorf("first parent of %q is unavailable locally: %w", options.revs[0], err)
-			}
-			return []string{"diff"}, []string{resolved, commits[0]}, nil
-		}
-	}
-	return []string{"diff-tree", "--root", "--no-commit-id", "-r"}, commits, nil
 }
 
 func resolveRevision(ctx context.Context, dir, rev, kind string, gitFlags ...string) (string, error) {

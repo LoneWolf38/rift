@@ -61,7 +61,7 @@ func newDiffEditor(ctx context.Context, dir string, options diffOptions) (*diffE
 
 func (e *diffEditor) unstaged() bool {
 	o := e.options
-	return !o.noIndex && !o.localFiles && !o.cached && o.review == "" && len(o.revs) == 0
+	return !o.noIndex && !o.localFiles && !o.cached && len(o.revs) == 0
 }
 
 // sides returns where Before and After of files[index] live.
@@ -78,7 +78,7 @@ func (e *diffEditor) sides(file diffFile, index int) (before, after diffSide) {
 		}
 		return before, diffSide{kind: sideFile, path: filepath.Join(e.gitTop, filepath.FromSlash(file.NewPath))}
 	}
-	readOnly := diffSide{reason: "This review is read-only; copying works for unstaged changes and local files"}
+	readOnly := diffSide{reason: "This comparison is read-only; copying works for unstaged changes and local files"}
 	return readOnly, readOnly
 }
 

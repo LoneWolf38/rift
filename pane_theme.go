@@ -6,7 +6,9 @@ import (
 	"strconv"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/alecthomas/chroma/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/lucasb-eyer/go-colorful"
 )
@@ -30,7 +32,7 @@ type paneTheme struct {
 	light                                       bool
 	text, muted, disabled, surface, selection   string
 	neutral, accent, incoming, current, warning paneColors
-	incomingWord, currentWord                   string
+	incomingWord, currentWord, accentWord       string
 	syntax                                      *chroma.Style
 }
 
@@ -79,20 +81,65 @@ var (
 	}
 )
 
-func (m *paneModel) theme() paneTheme {
-	if m.palette.syntax == nil {
-		m.palette = themeFromTerminal(m.terminal)
+// themeState follows the colors the terminal reports and keeps a theme built from them.
+type themeState struct {
+	terminal termColors
+	palette  paneTheme
+}
+
+func (s *themeState) theme() paneTheme {
+	if s.palette.syntax == nil {
+		s.palette = themeFromTerminal(s.terminal)
 	}
-	return m.palette
+	return s.palette
 }
 
 // setTerminalColors records reported colors and rebuilds the theme when they change.
-func (m *paneModel) setTerminalColors(update func(*termColors)) {
-	before := m.terminal
-	update(&m.terminal)
-	if before != m.terminal || m.palette.syntax == nil {
-		m.palette = themeFromTerminal(m.terminal)
+func (s *themeState) setTerminalColors(update func(*termColors)) {
+	before := s.terminal
+	update(&s.terminal)
+	if before != s.terminal || s.palette.syntax == nil {
+		s.palette = themeFromTerminal(s.terminal)
 	}
+}
+
+// handleColorMsg applies a terminal color report. It reports whether msg was one.
+func (s *themeState) handleColorMsg(msg tea.Msg) bool {
+	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		if msg.Color != nil {
+			s.setTerminalColors(func(t *termColors) { t.bg = msg.Color })
+		}
+	case tea.ForegroundColorMsg:
+		if msg.Color != nil {
+			s.setTerminalColors(func(t *termColors) { t.fg = msg.Color })
+		}
+	case uv.DarkColorSchemeEvent:
+		s.setTerminalColors(func(t *termColors) { t.scheme = schemeDark })
+	case uv.LightColorSchemeEvent:
+		s.setTerminalColors(func(t *termColors) { t.scheme = schemeLight })
+	case uv.UnknownOscEvent:
+		colors := parsePaletteReply(string(msg))
+		if len(colors) == 0 {
+			return false
+		}
+		s.setTerminalColors(func(t *termColors) {
+			for index, c := range colors {
+				if index < len(t.ansi) {
+					t.ansi[index] = c
+				}
+			}
+		})
+	default:
+		return false
+	}
+	return true
+}
+
+// requestTerminalColors asks the terminal for the colors of its Rex theme.
+func requestTerminalColors() tea.Cmd {
+	return tea.Batch(tea.RequestForegroundColor, tea.RequestBackgroundColor,
+		tea.Raw(ansi.RequestLightDarkReport+paletteQuery()))
 }
 
 func themeFromTerminal(t termColors) paneTheme {
@@ -155,6 +202,7 @@ func themeFromTerminal(t termColors) paneTheme {
 	}
 	theme.incomingWord = ink(ansiGreen).BlendRgb(bg, 0.65).Hex()
 	theme.currentWord = ink(ansiRed).BlendRgb(bg, 0.65).Hex()
+	theme.accentWord = ink(ansiBlue).BlendRgb(bg, 0.65).Hex()
 	theme.syntax = syntaxStyle(fg, muted, ink)
 	return theme
 }
