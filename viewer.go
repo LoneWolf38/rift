@@ -59,6 +59,10 @@ type viewerState struct {
 	Hunks    int
 	PrevHunk bool
 	NextHunk bool
+	Cursor   int
+	Revision uint64
+	PutLeft  bool
+	PutRight bool
 }
 
 type paneAction struct {
@@ -83,14 +87,18 @@ type viewerEvent struct {
 type diffPosition struct {
 	selected   int
 	top        int
+	cursor     int
+	height     int
 	rowCount   int
 	hunkStarts []int
+	file       diffFile
 }
 
 func (position *diffPosition) selectFile(files []diffFile, index int) {
 	position.selected = min(max(0, index), len(files)-1)
-	position.top = 0
+	position.top, position.cursor = 0, 0
 	file := files[position.selected]
+	position.file = file
 	position.rowCount = len(file.Summary)
 	position.hunkStarts = position.hunkStarts[:0]
 	for _, hunk := range file.Hunks {
@@ -104,33 +112,114 @@ func (position *diffPosition) selectFile(files []diffFile, index int) {
 		position.rowCount++
 	}
 	position.rowCount = max(1, position.rowCount)
+	position.cursor = position.firstChange(0)
+	position.follow()
 }
 
+// scroll moves the view and keeps the cursor on screen.
 func (position *diffPosition) scroll(delta int) {
 	position.top = min(position.rowCount-1, max(0, position.top+delta))
+	if position.height > 0 {
+		position.cursor = min(max(position.cursor, position.top), position.top+position.height-1, position.rowCount-1)
+	}
+}
+
+// moveCursor moves the cursor and scrolls just enough to keep it on screen.
+func (position *diffPosition) moveCursor(delta int) {
+	position.cursor = min(position.rowCount-1, max(0, position.cursor+delta))
+	position.follow()
+}
+
+func (position *diffPosition) follow() {
+	if position.cursor < position.top {
+		position.top = position.cursor
+	}
+	if position.height > 0 && position.cursor >= position.top+position.height {
+		position.top = position.cursor - position.height + 1
+	}
 }
 
 func (position *diffPosition) jump(direction int) {
+	target := -1
 	if direction > 0 {
 		for _, start := range position.hunkStarts {
 			if start > position.top {
-				position.top = start
-				return
+				target = start
+				break
 			}
 		}
-		return
-	}
-	for i := len(position.hunkStarts) - 1; i >= 0; i-- {
-		if position.hunkStarts[i] < position.top {
-			position.top = position.hunkStarts[i]
-			return
+	} else {
+		for i := len(position.hunkStarts) - 1; i >= 0; i-- {
+			if position.hunkStarts[i] < position.top {
+				target = position.hunkStarts[i]
+				break
+			}
 		}
 	}
+	if target < 0 {
+		return
+	}
+	position.top = target
+	position.cursor = position.firstChange(target)
+	position.follow()
 }
 
-func openViewer(ctx context.Context, dir, sessionQuery string, files []diffFile, roles []paneRole) error {
-	return withViewerLayer(ctx, dir, sessionQuery, roles, func(listener net.Listener, client *rex.Conn, session string, blocks []*string) error {
-		return coordinateViewer(ctx, listener, client, session, blocks, files, roles)
+// firstChange returns the first changed row at or after row, or row when there is none.
+// Every hunk holds a change, so from a hunk's first row this finds that hunk's first change.
+func (position *diffPosition) firstChange(row int) int {
+	for candidate := row; candidate < position.rowCount; candidate++ {
+		if hunk, index, ok := position.rowAt(candidate); ok {
+			line := position.file.Hunks[hunk].Rows[index]
+			if line.Before.Changed || line.After.Changed {
+				return candidate
+			}
+		}
+	}
+	return row
+}
+
+// rowAt maps a displayed row to its hunk and row within the hunk.
+func (position *diffPosition) rowAt(row int) (hunk, index int, ok bool) {
+	for i, start := range position.hunkStarts {
+		first := start
+		if position.file.Hunks[i].Header != "" {
+			first++
+		}
+		if row >= first && row < first+len(position.file.Hunks[i].Rows) {
+			return i, row - first, true
+		}
+	}
+	return 0, 0, false
+}
+
+// changeBlock returns the run of changed rows around the cursor.
+func (position *diffPosition) changeBlock() (hunk, start, end int, ok bool) {
+	hunk, index, ok := position.rowAt(position.cursor)
+	if !ok {
+		return 0, 0, 0, false
+	}
+	rows := position.file.Hunks[hunk].Rows
+	changed := func(i int) bool { return rows[i].Before.Changed || rows[i].After.Changed }
+	if !changed(index) {
+		return 0, 0, 0, false
+	}
+	start, end = index, index+1
+	for start > 0 && changed(start-1) {
+		start--
+	}
+	for end < len(rows) && changed(end) {
+		end++
+	}
+	return hunk, start, end, true
+}
+
+func openViewer(ctx context.Context, dir string, options diffOptions, files []diffFile, roles []paneRole) error {
+	editor, err := newDiffEditor(ctx, dir, options)
+	if err != nil {
+		return err
+	}
+	return withViewerLayer(ctx, dir, options.session, roles, func(listener net.Listener, client *rex.Conn, session string, blocks []*string) error {
+		return coordinateViewer(ctx, listener, client, session, blocks, files, roles, editor)
 	})
 }
 
@@ -200,19 +289,23 @@ func withViewerLayer(ctx context.Context, dir, sessionQuery string, roles []pane
 	return use(listener, client, session, layer.BlockIds)
 }
 
-func coordinateViewer(ctx context.Context, listener net.Listener, client *rex.Conn, session string, blocks []*string, files []diffFile, roles []paneRole) error {
+func coordinateViewer(ctx context.Context, listener net.Listener, client *rex.Conn, session string, blocks []*string, files []diffFile, roles []paneRole, editor *diffEditor) error {
 	entries := make([]fileEntry, len(files))
 	for i, file := range files {
 		entries[i] = fileEntry{Status: file.Status, Path: file.path()}
 	}
 	var position diffPosition
 	position.selectFile(files, 0)
+	var revision uint64
+	var status string
 	state := func(role paneRole) viewerState {
-		state := viewerState{Selected: position.selected, Top: position.top}
+		state := viewerState{Selected: position.selected, Top: position.top, Status: status, Revision: revision}
 		if role == filesPane {
 			state.Files = entries
 		} else {
 			state.File = &files[position.selected]
+			state.Cursor = position.cursor
+			state.PutLeft, state.PutRight = editor.canPut(files[position.selected], position.selected)
 			state.Hunks = len(position.hunkStarts)
 			if state.Hunks > 0 {
 				index, exact := slices.BinarySearch(position.hunkStarts, position.top)
@@ -226,7 +319,27 @@ func coordinateViewer(ctx context.Context, listener net.Listener, client *rex.Co
 		}
 		return state
 	}
+	// refresh reloads a file's diff after a write and keeps the view near where it was.
+	refresh := func(index int) {
+		fresh, err := editor.reload(ctx, files[index], index)
+		if err != nil {
+			status = err.Error()
+			return
+		}
+		files[index] = fresh
+		revision++
+		if index != position.selected {
+			position.selectFile(files, index)
+			return
+		}
+		top, cursor := position.top, position.cursor
+		position.selectFile(files, index)
+		position.top = min(top, position.rowCount-1)
+		position.cursor = min(cursor, position.rowCount-1)
+		position.follow()
+	}
 	handle := func(role paneRole, action paneAction) (bool, paneRole) {
+		status = ""
 		switch action.Key {
 		case "quit":
 			return true, ""
@@ -241,7 +354,42 @@ func coordinateViewer(ctx context.Context, listener net.Listener, client *rex.Co
 					position.selectFile(files, index)
 				}
 			} else {
-				position.scroll(action.Step)
+				position.moveCursor(action.Step)
+			}
+		case "cursor":
+			position.moveCursor(action.Step)
+		case "cursor-to":
+			position.moveCursor(action.Step - position.cursor)
+		case "scroll":
+			position.scroll(action.Step)
+		case "resize":
+			position.height = max(0, action.Step)
+			position.follow()
+		case "put":
+			hunk, start, end, ok := position.changeBlock()
+			if !ok {
+				status = "Move the cursor onto a change to copy it"
+				break
+			}
+			toAfter := action.Step > 0
+			copied, err := editor.put(ctx, files[position.selected], position.selected, hunk, start, end, toAfter)
+			if err != nil {
+				status = err.Error()
+				break
+			}
+			refresh(position.selected)
+			if status == "" {
+				status = fmt.Sprintf("Copied %s to %s (u undoes)", lineCount(copied), map[bool]string{true: "After", false: "Before"}[toAfter])
+			}
+		case "undo":
+			index, err := editor.revert()
+			if err != nil {
+				status = err.Error()
+				break
+			}
+			refresh(index)
+			if status == "" {
+				status = "Undid the last copy"
 			}
 		case "hunk":
 			position.jump(action.Step)
@@ -253,6 +401,13 @@ func coordinateViewer(ctx context.Context, listener net.Listener, client *rex.Co
 		return false, ""
 	}
 	return coordinatePanes(ctx, listener, client, session, blocks, roles, "", state, handle)
+}
+
+func lineCount(count int) string {
+	if count == 1 {
+		return "1 line"
+	}
+	return fmt.Sprintf("%d lines", count)
 }
 
 func adjacentPane(roles []paneRole, role paneRole, step int) paneRole {
@@ -385,7 +540,7 @@ func serveViewerPeer(ctx context.Context, connection net.Conn, events chan<- vie
 
 func writeViewerState(ctx context.Context, connection net.Conn, updates <-chan viewerState) {
 	encoder := gob.NewEncoder(connection)
-	previous := -1
+	previous, previousRevision := -1, uint64(0)
 	for {
 		select {
 		case <-ctx.Done():
@@ -394,14 +549,14 @@ func writeViewerState(ctx context.Context, connection net.Conn, updates <-chan v
 			if previous != -1 {
 				state.Files = nil
 			}
-			if state.Selected == previous {
+			if state.Selected == previous && state.Revision == previousRevision {
 				state.File = nil
 			}
 			if err := encoder.Encode(state); err != nil {
 				connection.Close()
 				return
 			}
-			previous = state.Selected
+			previous, previousRevision = state.Selected, state.Revision
 		}
 	}
 }

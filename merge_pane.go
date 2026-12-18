@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -87,10 +86,7 @@ func (m *paneModel) renderMerge() tea.View {
 		return view
 	}
 	theme := m.theme()
-	palette := styles.Get("monokai")
-	if m.light {
-		palette = styles.Get("github")
-	}
+	palette := theme.syntax
 
 	geometry := m.mergeGeometry()
 	width := max(0, m.width-geometry.gutter)

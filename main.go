@@ -51,7 +51,7 @@ func run(ctx context.Context, args []string) (int, error) {
 	if options.noIndex {
 		roles = roles[1:]
 	}
-	if err := openViewer(ctx, dir, options.session, files, roles); err != nil {
+	if err := openViewer(ctx, dir, options.diffOptions, files, roles); err != nil {
 		return 1, err
 	}
 	if options.noIndex {

@@ -1,5 +1,16 @@
 package main
 
+import (
+	"image/color"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/alecthomas/chroma/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/lucasb-eyer/go-colorful"
+)
+
 type paneTone uint8
 
 const (
@@ -10,41 +21,235 @@ const (
 	toneWarning
 )
 
+// paneColors are the shades of one tone. on is the text color for solid and hover backgrounds.
 type paneColors struct {
-	ink, tint, solid, hover string
+	ink, tint, solid, hover, on string
 }
 
 type paneTheme struct {
+	light                                       bool
 	text, muted, disabled, surface, selection   string
 	neutral, accent, incoming, current, warning paneColors
 	incomingWord, currentWord                   string
+	syntax                                      *chroma.Style
 }
 
-var darkPaneTheme = paneTheme{
-	text: "#edf2fa", muted: "#a6adb6", disabled: "#919aaa", surface: "#1c2635", selection: "#273344",
-	neutral:      paneColors{"#edf2fa", "#243244", "#34465c", "#3e526e"},
-	accent:       paneColors{"#9dc5ff", "#253a57", "#245ab1", "#356dcb"},
-	incoming:     paneColors{"#6bc28a", "#23392c", "#28734e", "#317f59"},
-	current:      paneColors{"#eb7079", "#3b252a", "#923c52", "#a94e66"},
-	warning:      paneColors{"#e2b96e", "#463b29", "#795425", "#906631"},
-	incomingWord: "#315c41", currentWord: "#63353d",
+// termColors holds the colors the terminal reported. A nil entry was not reported.
+type termColors struct {
+	fg, bg color.Color
+	ansi   [16]color.Color
+	scheme colorScheme
 }
 
-var lightPaneTheme = paneTheme{
-	text: "#233248", muted: "#515d6c", disabled: "#737e8d", surface: "#eef3f9", selection: "#dfe7f1",
-	neutral:      paneColors{"#233248", "#e1e9f3", "#41566e", "#c5d5e9"},
-	accent:       paneColors{"#245ab1", "#dbe9fb", "#245ab1", "#356dcb"},
-	incoming:     paneColors{"#28603d", "#d9e7d9", "#28734e", "#347e58"},
-	current:      paneColors{"#973844", "#f0dadc", "#923c52", "#a64158"},
-	warning:      paneColors{"#805115", "#f3e7cb", "#795425", "#906631"},
-	incomingWord: "#bbd5bf", currentWord: "#e5bfc4",
+type colorScheme uint8
+
+const (
+	schemeUnknown colorScheme = iota
+	schemeDark
+	schemeLight
+)
+
+// ANSI color indexes.
+const (
+	ansiBlack = iota
+	ansiRed
+	ansiGreen
+	ansiYellow
+	ansiBlue
+	ansiMagenta
+	ansiCyan
+	ansiWhite
+	ansiBrightBlack
+)
+
+type fallbackColors struct {
+	fg, bg string
+	ansi   [9]string
 }
+
+// Fallbacks for colors a terminal does not report.
+var (
+	darkFallback = fallbackColors{
+		fg: "#edf2fa", bg: "#131a24",
+		ansi: [9]string{"#1c2635", "#eb7079", "#6bc28a", "#e2b96e", "#9dc5ff", "#d3a4f5", "#7fd4d4", "#edf2fa", "#a6adb6"},
+	}
+	lightFallback = fallbackColors{
+		fg: "#233248", bg: "#ffffff",
+		ansi: [9]string{"#eef3f9", "#973844", "#28603d", "#805115", "#245ab1", "#7a3e9d", "#1f6f75", "#233248", "#515d6c"},
+	}
+)
 
 func (m *paneModel) theme() paneTheme {
-	if m.light {
-		return lightPaneTheme
+	if m.palette.syntax == nil {
+		m.palette = themeFromTerminal(m.terminal)
 	}
-	return darkPaneTheme
+	return m.palette
+}
+
+// setTerminalColors records reported colors and rebuilds the theme when they change.
+func (m *paneModel) setTerminalColors(update func(*termColors)) {
+	before := m.terminal
+	update(&m.terminal)
+	if before != m.terminal || m.palette.syntax == nil {
+		m.palette = themeFromTerminal(m.terminal)
+	}
+}
+
+func themeFromTerminal(t termColors) paneTheme {
+	light := t.scheme == schemeLight
+	if t.bg != nil {
+		light = !isDarkColor(toColorful(t.bg))
+	}
+	fallback := darkFallback
+	if light {
+		fallback = lightFallback
+	}
+	// Rex answers palette queries even when it leaves the default colors unreported, and themes
+	// draw their default background and text close to ANSI black and white.
+	fgReport, bgReport := t.fg, t.bg
+	if fgReport == nil {
+		fgReport = firstReported(t.ansi, light, ansiBlack, ansiWhite)
+	}
+	if bgReport == nil {
+		bgReport = firstReported(t.ansi, light, ansiWhite+8, ansiBlack)
+	}
+	fg := reportedOr(fgReport, fallback.fg)
+	bg := reportedOr(bgReport, fallback.bg)
+	palette := func(index int) colorful.Color {
+		if index < len(t.ansi) && t.ansi[index] != nil {
+			return toColorful(t.ansi[index])
+		}
+		if index >= 9 {
+			index -= 8
+		}
+		return mustHex(fallback.ansi[index])
+	}
+	// ink picks the normal or bright variant of a color, preferring whichever reads on bg.
+	ink := func(index int) colorful.Color {
+		normal := palette(index)
+		if contrastRatio(normal, bg) >= 3 {
+			return normal
+		}
+		if bright := palette(index + 8); contrastRatio(bright, bg) > contrastRatio(normal, bg) {
+			return bright
+		}
+		return normal
+	}
+
+	muted := palette(ansiBrightBlack)
+	if contrastRatio(muted, bg) < 3 {
+		muted = fg.BlendRgb(bg, 0.45)
+	}
+	theme := paneTheme{
+		light:     light,
+		text:      fg.Hex(),
+		muted:     muted.Hex(),
+		disabled:  fg.BlendRgb(bg, 0.6).Hex(),
+		surface:   bg.BlendRgb(fg, 0.06).Hex(),
+		selection: bg.BlendRgb(fg, 0.14).Hex(),
+		neutral:   toneColors(fg, fg, bg),
+		accent:    toneColors(ink(ansiBlue), fg, bg),
+		incoming:  toneColors(ink(ansiGreen), fg, bg),
+		current:   toneColors(ink(ansiRed), fg, bg),
+		warning:   toneColors(ink(ansiYellow), fg, bg),
+	}
+	theme.incomingWord = ink(ansiGreen).BlendRgb(bg, 0.65).Hex()
+	theme.currentWord = ink(ansiRed).BlendRgb(bg, 0.65).Hex()
+	theme.syntax = syntaxStyle(fg, muted, ink)
+	return theme
+}
+
+func toneColors(hue, fg, bg colorful.Color) paneColors {
+	solid := hue.BlendRgb(bg, 0.45)
+	if hue == fg {
+		// Neutral solids stay closer to the background so they do not glare.
+		solid = bg.BlendRgb(fg, 0.25)
+	}
+	hover := hue.BlendRgb(bg, 0.35)
+	if hue == fg {
+		hover = bg.BlendRgb(fg, 0.35)
+	}
+	on := fg
+	if contrastRatio(bg, solid) > contrastRatio(fg, solid) {
+		on = bg
+	}
+	return paneColors{
+		ink:   hue.Hex(),
+		tint:  hue.BlendRgb(bg, 0.82).Hex(),
+		solid: solid.Hex(),
+		hover: hover.Hex(),
+		on:    on.Hex(),
+	}
+}
+
+func syntaxStyle(fg, muted colorful.Color, ink func(int) colorful.Color) *chroma.Style {
+	text, comment := fg.Hex(), muted.Hex()
+	style, err := chroma.NewStyleBuilder("rex").AddAll(chroma.StyleEntries{
+		chroma.Text:            text,
+		chroma.Error:           ink(ansiRed).Hex(),
+		chroma.Keyword:         ink(ansiMagenta).Hex(),
+		chroma.KeywordType:     ink(ansiYellow).Hex(),
+		chroma.KeywordConstant: ink(ansiCyan).Hex(),
+		chroma.Name:            text,
+		chroma.NameBuiltin:     ink(ansiCyan).Hex(),
+		chroma.NameClass:       ink(ansiYellow).Hex(),
+		chroma.NameDecorator:   ink(ansiBlue).Hex(),
+		chroma.NameFunction:    ink(ansiBlue).Hex(),
+		chroma.NameTag:         ink(ansiRed).Hex(),
+		chroma.NameAttribute:   ink(ansiYellow).Hex(),
+		chroma.Literal:         ink(ansiCyan).Hex(),
+		chroma.LiteralString:   ink(ansiGreen).Hex(),
+		chroma.LiteralNumber:   ink(ansiCyan).Hex(),
+		chroma.Operator:        text,
+		chroma.Punctuation:     text,
+		chroma.Comment:         "italic " + comment,
+		chroma.CommentPreproc:  ink(ansiMagenta).Hex(),
+		chroma.GenericInserted: ink(ansiGreen).Hex(),
+		chroma.GenericDeleted:  ink(ansiRed).Hex(),
+		chroma.GenericHeading:  "bold " + ink(ansiBlue).Hex(),
+		chroma.GenericStrong:   "bold",
+		chroma.GenericEmph:     "italic",
+	}).Build()
+	if err != nil {
+		panic(err)
+	}
+	return style
+}
+
+// paletteQuery asks the terminal for ANSI colors 0–15 with OSC 4.
+func paletteQuery() string {
+	var query strings.Builder
+	for i := range 16 {
+		query.WriteString("\x1b]4;")
+		query.WriteString(strconv.Itoa(i))
+		query.WriteString(";?\x1b\\")
+	}
+	return query.String()
+}
+
+// parsePaletteReply reads an OSC 4 reply such as ESC ] 4 ; 1 ; rgb:ffff/0000/0000 ESC \.
+func parsePaletteReply(raw string) map[int]color.Color {
+	data := strings.TrimPrefix(raw, "\x1b]")
+	data = strings.TrimPrefix(data, "\x9d")
+	for _, terminator := range []string{"\x1b\\", "\x07", "\x9c"} {
+		data = strings.TrimSuffix(data, terminator)
+	}
+	rest, ok := strings.CutPrefix(data, "4;")
+	if !ok {
+		return nil
+	}
+	parts := strings.Split(rest, ";")
+	colors := make(map[int]color.Color)
+	for i := 0; i+1 < len(parts); i += 2 {
+		index, err := strconv.Atoi(parts[i])
+		if err != nil || index < 0 || index > 255 {
+			continue
+		}
+		if c := ansi.XParseColor(parts[i+1]); c != nil {
+			colors[index] = c
+		}
+	}
+	return colors
 }
 
 func (p paneTheme) colors(tone paneTone) paneColors {
@@ -60,4 +265,46 @@ func (p paneTheme) colors(tone paneTone) paneColors {
 	default:
 		return p.neutral
 	}
+}
+
+// firstReported returns the light or dark scheme's estimate from the palette, or nil.
+func firstReported(palette [16]color.Color, light bool, lightIndex, darkIndex int) color.Color {
+	if light {
+		return palette[lightIndex]
+	}
+	return palette[darkIndex]
+}
+
+func reportedOr(c color.Color, fallback string) colorful.Color {
+	if c != nil {
+		return toColorful(c)
+	}
+	return mustHex(fallback)
+}
+
+func toColorful(c color.Color) colorful.Color {
+	converted, _ := colorful.MakeColor(c)
+	return converted
+}
+
+func mustHex(hex string) colorful.Color {
+	c, err := colorful.Hex(hex)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+
+func relativeLuminance(c colorful.Color) float64 {
+	r, g, b := c.LinearRgb()
+	return 0.2126*r + 0.7152*g + 0.0722*b
+}
+
+func contrastRatio(a, b colorful.Color) float64 {
+	la, lb := relativeLuminance(a), relativeLuminance(b)
+	return (math.Max(la, lb) + 0.05) / (math.Min(la, lb) + 0.05)
+}
+
+func isDarkColor(c colorful.Color) bool {
+	return relativeLuminance(c) < 0.18
 }

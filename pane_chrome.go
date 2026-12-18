@@ -21,7 +21,7 @@ func (m *paneModel) paneHeader(title, detail string) string {
 	colors := theme.colors(tone)
 	marker, ink, background := " ", colors.ink, colors.tint
 	if m.focused {
-		marker, ink, background = "▌", "#ffffff", colors.solid
+		marker, ink, background = "▌", colors.on, colors.solid
 	}
 	chip := ansi.Truncate(marker+" "+title+" ", m.width, "…")
 	header := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(ink)).
@@ -116,6 +116,11 @@ func (m *paneModel) diffClick(x, y int) paneAction {
 		index := m.firstVisibleFile() + y - 1
 		if index < len(m.files) {
 			return paneAction{Key: "select-file", Step: index}
+		}
+	}
+	if m.role != filesPane && y <= m.body.Height() {
+		if row := m.top + y - 1; row < len(m.rows) {
+			return paneAction{Key: "cursor-to", Step: row}
 		}
 	}
 	return paneAction{}
@@ -242,7 +247,7 @@ func (m *paneModel) renderPaneButtons(buttons []paneButton, row int) string {
 			if hover {
 				background = colors.hover
 			}
-			style = style.Bold(true).Background(lipgloss.Color(background)).Foreground(lipgloss.Color("#ffffff"))
+			style = style.Bold(true).Background(lipgloss.Color(background)).Foreground(lipgloss.Color(colors.on))
 		case hover:
 			style = style.Bold(true).Foreground(lipgloss.Color(theme.text)).Background(lipgloss.Color(theme.selection))
 		default:

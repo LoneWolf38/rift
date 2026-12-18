@@ -17,7 +17,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sergi/go-diff/diffmatchpatch"
 )
@@ -36,7 +36,11 @@ type paneModel struct {
 	files       []fileEntry
 	file        *diffFile
 	status      string
-	light       bool
+	cursor      int
+	putLeft     bool
+	putRight    bool
+	terminal    termColors
+	palette     paneTheme
 	focused     bool
 	pointer     tea.Position
 	rows        []paneRow
@@ -102,7 +106,13 @@ func filterPaneMotion(model tea.Model, msg tea.Msg) tea.Msg {
 }
 
 func (m *paneModel) Init() tea.Cmd {
-	return tea.Batch(m.readState, tea.RequestBackgroundColor)
+	return tea.Batch(m.readState, requestTerminalColors())
+}
+
+// requestTerminalColors asks the terminal for the colors of its Rex theme.
+func requestTerminalColors() tea.Cmd {
+	return tea.Batch(tea.RequestForegroundColor, tea.RequestBackgroundColor,
+		tea.Raw(ansi.RequestLightDarkReport+paletteQuery()))
 }
 
 func (m *paneModel) readState() tea.Msg {
@@ -127,13 +137,36 @@ func (m *paneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else {
 			m.body.SetHeight(max(0, m.height-2))
+			if m.role != filesPane && m.send(paneAction{Key: "resize", Step: m.body.Height()}) != nil {
+				return m, tea.Quit
+			}
 		}
 	case tea.BackgroundColorMsg:
 		if msg.Color != nil {
-			m.light = !msg.IsDark()
+			m.setTerminalColors(func(t *termColors) { t.bg = msg.Color })
+		}
+	case tea.ForegroundColorMsg:
+		if msg.Color != nil {
+			m.setTerminalColors(func(t *termColors) { t.fg = msg.Color })
+		}
+	case uv.DarkColorSchemeEvent:
+		m.setTerminalColors(func(t *termColors) { t.scheme = schemeDark })
+	case uv.LightColorSchemeEvent:
+		m.setTerminalColors(func(t *termColors) { t.scheme = schemeLight })
+	case uv.UnknownOscEvent:
+		if colors := parsePaletteReply(string(msg)); len(colors) > 0 {
+			m.setTerminalColors(func(t *termColors) {
+				for index, c := range colors {
+					if index < len(t.ansi) {
+						t.ansi[index] = c
+					}
+				}
+			})
 		}
 	case tea.FocusMsg:
 		m.focused = true
+		// Rex may have changed the block's theme while the pane was unfocused.
+		return m, requestTerminalColors()
 	case tea.BlurMsg:
 		m.focused = false
 		m.pointer = tea.Position{X: -1, Y: -1}
@@ -149,10 +182,13 @@ func (m *paneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.files = msg.Files
 		}
 		if msg.File != nil {
+			if m.file == nil || msg.Selected != m.selected {
+				m.horizontal = 0
+			}
 			m.file = msg.File
-			m.horizontal = 0
 			m.setRows()
 		}
+		m.cursor, m.putLeft, m.putRight = msg.Cursor, msg.PutLeft, msg.PutRight
 		m.selected, m.top, m.status = msg.Selected, msg.Top, msg.Status
 		m.hunk, m.hunkCount, m.prevHunk, m.nextHunk = msg.Hunk, msg.Hunks, msg.PrevHunk, msg.NextHunk
 		return m, tea.Batch(m.readState, highlight)
@@ -195,9 +231,11 @@ func (m *paneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if msg.Button == tea.MouseWheelDown {
 			step = 3
 		}
-		key := "move"
+		key := "scroll"
 		if m.role.isMerge() {
 			key = "wheel"
+		} else if m.role == filesPane {
+			key = "move"
 		}
 		if step != 0 && m.send(paneAction{Key: key, Step: step}) != nil {
 			return m, tea.Quit
@@ -222,23 +260,41 @@ func (m *paneModel) keyAction(key string) paneAction {
 	case "shift+tab":
 		return paneAction{Key: "focus-back"}
 	case "up", "k":
-		return paneAction{Key: "move", Step: -1}
+		return paneAction{Key: m.moveKey(), Step: -1}
 	case "down", "j":
-		return paneAction{Key: "move", Step: 1}
+		return paneAction{Key: m.moveKey(), Step: 1}
 	case "pgup":
-		return paneAction{Key: "move", Step: -max(1, m.body.Height())}
+		return paneAction{Key: m.moveKey(), Step: -max(1, m.body.Height())}
 	case "pgdown":
-		return paneAction{Key: "move", Step: max(1, m.body.Height())}
+		return paneAction{Key: m.moveKey(), Step: max(1, m.body.Height())}
 	case "[":
 		return paneAction{Key: "hunk", Step: -1}
 	case "]":
 		return paneAction{Key: "hunk", Step: 1}
-	case "left", "h":
+	case "left":
 		m.horizontal = max(0, m.horizontal-4)
-	case "right", "l":
+	case "right":
 		m.horizontal += 4
+	case "l":
+		if m.role != filesPane {
+			return paneAction{Key: "put", Step: 1}
+		}
+	case "h":
+		if m.role != filesPane {
+			return paneAction{Key: "put", Step: -1}
+		}
+	case "u":
+		return paneAction{Key: "undo"}
 	}
 	return paneAction{}
+}
+
+// moveKey selects a file in the Files pane and moves the cursor in the code panes.
+func (m *paneModel) moveKey() string {
+	if m.role == filesPane {
+		return "move"
+	}
+	return "cursor"
 }
 
 func (m *paneModel) setRows() {
@@ -381,7 +437,23 @@ func (m *paneModel) footer() string {
 	if m.hunkCount > 0 {
 		count = m.paneStatus(fmt.Sprintf("%d/%d", m.hunk, m.hunkCount), toneNeutral) + "  " + count
 	}
+	if hint := putHint(m.putLeft, m.putRight); hint != "" {
+		count = m.paneStatus(hint, toneNeutral) + "  " + count
+	}
 	return joinPaneStatus(buttons, count, m.width)
+}
+
+// putHint names the keys that copy the block under the cursor.
+func putHint(left, right bool) string {
+	switch {
+	case left && right:
+		return "h←  l→"
+	case right:
+		return "l→"
+	case left:
+		return "h←"
+	}
+	return ""
 }
 
 func (m *paneModel) renderFiles() []string {
@@ -402,10 +474,7 @@ func (m *paneModel) renderDiff() []string {
 	if m.file == nil || m.top >= len(m.rows) {
 		return []string{"Loading diff…"}
 	}
-	palette := styles.Get("monokai")
-	if m.light {
-		palette = styles.Get("github")
-	}
+	palette := m.theme().syntax
 	end := min(len(m.rows), m.top+m.body.Height())
 	lines := make([]string, 0, end-m.top)
 	for i := m.top; i < end; i++ {
@@ -414,33 +483,60 @@ func (m *paneModel) renderDiff() []string {
 		if row.line.Number != 0 {
 			tokens = m.hunkTokens(row.hunk)[row.lineIndex]
 		}
-		lines = append(lines, m.renderRow(row, tokens, palette))
+		lines = append(lines, m.renderRow(row, tokens, palette, i == m.cursor))
 	}
 	return lines
 }
 
-func (m *paneModel) renderRow(row paneRow, tokens []chroma.Token, palette *chroma.Style) string {
+// hunkLabel returns the context label from a Git hunk header such as
+// "@@ -4,5 +4,5 @@ func main() {", which is "func main() {". It is empty when Git found none.
+func hunkLabel(header string) (string, bool) {
+	match := hunkHeader.FindStringIndex(header)
+	if match == nil {
+		return "", false
+	}
+	return strings.TrimSpace(header[match[1]:]), true
+}
+
+func (m *paneModel) renderRow(row paneRow, tokens []chroma.Token, palette *chroma.Style, cursor bool) string {
 	theme := m.theme()
 	muted := theme.muted
-	if row.title != "" {
-		tone := toneNeutral
-		if strings.HasPrefix(row.title, "@@") {
-			tone = toneAccent
+	if row.title != "" || row.line.Number == 0 {
+		text, tone := row.title, toneNeutral
+		if label, ok := hunkLabel(row.title); ok {
+			text, tone = label, toneAccent
 		}
-		return m.paneStatus(row.title, tone)
-	}
-	if row.line.Number == 0 {
-		return ""
+		if !cursor {
+			if text == "" {
+				return ""
+			}
+			return m.paneStatus(text, tone)
+		}
+		// The cursor can rest on a header or a padding row, so draw it across the full width.
+		color := theme.muted
+		if tone != toneNeutral {
+			color = theme.colors(tone).ink
+		}
+		line := ansi.Truncate("▶ "+visibleText(text, false), m.width, "…")
+		line += strings.Repeat(" ", max(0, m.width-ansi.StringWidth(line)))
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Background(lipgloss.Color(theme.selection)).Render(line)
 	}
 
 	style := lipgloss.NewStyle()
 	marker, accent, emphasis := " ", muted, ""
+	if cursor {
+		marker, accent = "▶", theme.accent.ink
+		style = style.Background(lipgloss.Color(theme.selection))
+	}
 	if row.line.Changed {
 		marker = "▎"
 		colors := theme.current
 		emphasis = theme.currentWord
 		if m.role == afterPane {
 			colors, emphasis = theme.incoming, theme.incomingWord
+		}
+		if cursor {
+			marker = "▶"
 		}
 		accent = colors.ink
 		style = style.Background(lipgloss.Color(colors.tint))

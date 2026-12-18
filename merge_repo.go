@@ -324,39 +324,52 @@ func (repo *mergeRepo) replace(ctx context.Context, file *mergeFile, result stri
 		return err
 	}
 	defer parent.Close()
-
-	var nonce [12]byte
-	rand.Read(nonce[:])
-	name := ".rexdiff-" + hex.EncodeToString(nonce[:])
-	temp, err := parent.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	defer parent.Remove(name)
-	defer temp.Close()
-	if _, err := io.WriteString(temp, result); err != nil {
-		return err
-	}
 	mode := file.disk.info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
-	if err := temp.Chmod(mode); err != nil {
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		return err
-	}
-	info, err := temp.Stat()
+	info, err := writeFileAtomic(parent, filepath.Base(path), result, mode, func() error {
+		return repo.verify(ctx, file)
+	})
 	if err != nil {
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	if err := repo.verify(ctx, file); err != nil {
-		return err
-	}
-	if err := parent.Rename(name, filepath.Base(path)); err != nil {
 		return err
 	}
 	file.disk = mergeSnapshot{text: result, info: info}
 	return nil
+}
+
+// writeFileAtomic replaces name in parent with content through a synced temporary file.
+// verify runs after the content is on disk and before the rename, and can veto it.
+func writeFileAtomic(parent *os.Root, name, content string, mode os.FileMode, verify func() error) (os.FileInfo, error) {
+	var nonce [12]byte
+	rand.Read(nonce[:])
+	temporary := ".rexdiff-" + hex.EncodeToString(nonce[:])
+	temp, err := parent.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Remove(temporary)
+	defer temp.Close()
+	if _, err := io.WriteString(temp, content); err != nil {
+		return nil, err
+	}
+	if err := temp.Chmod(mode); err != nil {
+		return nil, err
+	}
+	if err := temp.Sync(); err != nil {
+		return nil, err
+	}
+	info, err := temp.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if err := temp.Close(); err != nil {
+		return nil, err
+	}
+	if verify != nil {
+		if err := verify(); err != nil {
+			return nil, err
+		}
+	}
+	if err := parent.Rename(temporary, name); err != nil {
+		return nil, err
+	}
+	return info, nil
 }
