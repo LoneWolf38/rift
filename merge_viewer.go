@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"sort"
 	"strings"
 
-	rex "github.com/LoneWolf38/go-rex"
+	tea "charm.land/bubbletea/v2"
 )
 
 var mergeRoles = []paneRole{incomingPane, currentPane, resultPane}
@@ -97,13 +96,19 @@ func runMerge(ctx context.Context, options diffOptions) (int, error) {
 			return 0, nil
 		}
 	}
-	err = withViewerLayer(ctx, cwd, options.session, mergeRoles, func(listener net.Listener, client *rex.Conn, session string, blocks []*string) error {
-		return coordinatePanes(ctx, listener, client, session, blocks, mergeRoles, resultPane, merge.snapshot, merge.action)
-	})
-	if err != nil || merge.err != nil || !merge.finished {
-		return 1, errors.Join(err, merge.err)
+	app := newMergeApp(merge)
+	_, err = tea.NewProgram(app, tea.WithContext(ctx), tea.WithFilter(filterMergeMotion)).Run()
+	if app.bands.supported {
+		deleteBandImages(mergeLeftImageID, mergeRightImageID)
 	}
-	return 0, nil
+	if ctx.Err() != nil {
+		err = nil
+	}
+	code := 0
+	if err != nil || merge.err != nil || !merge.finished {
+		code, err = 1, errors.Join(err, merge.err)
+	}
+	return code, err
 }
 
 func (m *mergeController) openFile(path string) error {

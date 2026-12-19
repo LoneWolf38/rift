@@ -47,6 +47,7 @@ type mergeFile struct {
 	path     string
 	stages   mergeStages
 	disk     mergeSnapshot
+	base     string // the merge base, empty when the sides share none
 	current  string
 	incoming string
 	width    int
@@ -217,7 +218,7 @@ func (repo *mergeRepo) load(ctx context.Context, path string, stages mergeStages
 			return nil, errors.New("binary or non-UTF-8 conflict")
 		}
 	}
-	return &mergeFile{path: path, stages: stages, disk: disk, current: sources[1], incoming: sources[2], width: width}, nil
+	return &mergeFile{path: path, stages: stages, disk: disk, base: sources[0], current: sources[1], incoming: sources[2], width: width}, nil
 }
 
 func mergeText(text string) bool {
@@ -340,7 +341,7 @@ func (repo *mergeRepo) replace(ctx context.Context, file *mergeFile, result stri
 func writeFileAtomic(parent *os.Root, name, content string, mode os.FileMode, verify func() error) (os.FileInfo, error) {
 	var nonce [12]byte
 	rand.Read(nonce[:])
-	temporary := ".rexdiff-" + hex.EncodeToString(nonce[:])
+	temporary := ".rift-" + hex.EncodeToString(nonce[:])
 	temp, err := parent.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err

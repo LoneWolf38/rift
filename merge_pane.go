@@ -36,6 +36,7 @@ type mergeSyntaxState struct {
 }
 
 type mergeSyntaxResult struct {
+	role   paneRole
 	path   string
 	source []string
 	tokens [][]chroma.Token
@@ -63,10 +64,10 @@ func (m *paneModel) startMergeSyntax() tea.Cmd {
 	if state.pending || state.tokens != nil || len(state.source) == 0 {
 		return nil
 	}
-	path, source := state.path, state.source
+	role, path, source := m.role, state.path, state.source
 	state.pending = true
 	return func() tea.Msg {
-		return mergeSyntaxResult{path: path, source: source, tokens: highlightLines(path, source)}
+		return mergeSyntaxResult{role: role, path: path, source: source, tokens: highlightLines(path, source)}
 	}
 }
 

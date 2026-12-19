@@ -11,7 +11,7 @@ import (
 )
 
 // version is set at build time with -ldflags "-X main.version=v1.2.3".
-// Without it, rexdiff reports the module version that go install recorded.
+// Without it, rift reports the module version that go install recorded.
 var version = ""
 
 func buildVersion() string {
@@ -57,17 +57,16 @@ func (e exitError) Unwrap() error { return e.err }
 type commandRunner func(ctx context.Context, options cliOptions) error
 
 func newRootCmd(runner commandRunner) *cobra.Command {
-	var session string
 	root := &cobra.Command{
-		Use:   "rexdiff",
-		Short: "Side-by-side Git diffs, file comparisons, and a merge editor for Rex",
-		Long: "rexdiff opens side-by-side Git diffs, local file comparisons, and a merge editor\n" +
-			"in a floating layer in your Rex terminal.",
-		Example: "  rexdiff diff                     # unstaged changes\n" +
-			"  rexdiff diff --cached            # staged changes\n" +
-			"  rexdiff diff --rev main feature  # two revisions\n" +
-			"  rexdiff diff old.txt new.txt     # two local files\n" +
-			"  rexdiff merge                    # resolve conflicts",
+		Use:   "rift",
+		Short: "Side-by-side Git diffs, file comparisons, and a merge editor in your terminal",
+		Long: "rift shows side-by-side Git diffs and local file comparisons, and resolves merge\n" +
+			"conflicts, right in your terminal. In Rex, `rift rex install` adds actions for them.",
+		Example: "  rift diff                     # unstaged changes\n" +
+			"  rift diff --cached            # staged changes\n" +
+			"  rift diff --rev main feature  # two revisions\n" +
+			"  rift diff old.txt new.txt     # two local files\n" +
+			"  rift merge                    # resolve conflicts",
 		Version:       buildVersion(),
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
@@ -76,21 +75,13 @@ func newRootCmd(runner commandRunner) *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	root.PersistentFlags().StringVar(&session, "session", "", "open the viewer in Rex session `SESSION`")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.HiddenDefaultCmd = false
-
-	sessionValue := func() (string, error) {
-		if root.PersistentFlags().Changed("session") && strings.TrimSpace(session) == "" {
-			return "", usagef("--session requires one session")
-		}
-		return session, nil
-	}
-	root.AddCommand(newDiffCmd(runner, sessionValue), newMergeCmd(runner, sessionValue))
+	root.AddCommand(newDiffCmd(runner), newMergeCmd(runner), newRexCmd())
 	return root
 }
 
-func newDiffCmd(runner commandRunner, session func() (string, error)) *cobra.Command {
+func newDiffCmd(runner commandRunner) *cobra.Command {
 	var options diffOptions
 	var revs []string
 	cmd := &cobra.Command{
@@ -101,17 +92,13 @@ func newDiffCmd(runner commandRunner, session func() (string, error)) *cobra.Com
 			"With two or more files, compare OLD with each NEW in order. Use ./ for file\n" +
 			"names that start with a dash. --no-index compares exactly two files and exits\n" +
 			"with status 1 when they differ.",
-		Example: "  rexdiff diff -- src/\n" +
-			"  rexdiff diff --cached\n" +
-			"  rexdiff diff --rev HEAD~1 HEAD -- api/\n" +
-			"  rexdiff diff base.yaml staging.yaml production.yaml\n" +
-			"  rexdiff diff --no-index -- expected.txt actual.txt",
+		Example: "  rift diff -- src/\n" +
+			"  rift diff --cached\n" +
+			"  rift diff --rev HEAD~1 HEAD -- api/\n" +
+			"  rift diff base.yaml staging.yaml production.yaml\n" +
+			"  rift diff --no-index -- expected.txt actual.txt",
 		ValidArgsFunction: cobra.FixedCompletions(nil, cobra.ShellCompDirectiveDefault),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var err error
-			if options.session, err = session(); err != nil {
-				return err
-			}
 			options.revs = revs
 			if err := resolveDiffOperands(&options, args, cmd.ArgsLenAtDash()); err != nil {
 				return err
@@ -123,7 +110,6 @@ func newDiffCmd(runner commandRunner, session func() (string, error)) *cobra.Com
 	flags.BoolVar(&options.cached, "cached", false, "review staged changes")
 	flags.StringArrayVar(&revs, "rev", nil, "compare two revisions: --rev `OLD NEW`")
 	flags.BoolVar(&options.noIndex, "no-index", false, "compare exactly two files and exit 1 if they differ")
-	flags.BoolVar(&options.inline, "inline", false, "show the viewer in this terminal instead of a Rex layer")
 	cmd.MarkFlagsMutuallyExclusive("cached", "rev", "no-index")
 	_ = cmd.RegisterFlagCompletionFunc("rev", completeRevisions)
 	return cmd
@@ -154,7 +140,7 @@ func resolveDiffOperands(options *diffOptions, args []string, dash int) error {
 		}
 		options.paths = append(append([]string{}, operands...), filters...)
 		if len(options.paths) < 2 {
-			return usagef("rexdiff diff requires at least two files for a local comparison")
+			return usagef("rift diff requires at least two files for a local comparison")
 		}
 		options.localFiles = true
 	default:
@@ -163,16 +149,16 @@ func resolveDiffOperands(options *diffOptions, args []string, dash int) error {
 	return nil
 }
 
-func newMergeCmd(runner commandRunner, session func() (string, error)) *cobra.Command {
+func newMergeCmd(runner commandRunner) *cobra.Command {
 	return &cobra.Command{
 		Use:   "merge [-- FILE]",
 		Short: "Resolve merge, rebase, or cherry-pick conflicts in a three-pane editor",
 		Long: "Pick an unmerged file, or open one directly with -- FILE. Incoming and Current\n" +
 			"follow Git's index stages 3 and 2, including during a rebase or cherry-pick.",
-		Example: "  rexdiff merge\n  rexdiff merge -- src/report.go",
+		Example: "  rift merge\n  rift merge -- src/report.go",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 && cmd.ArgsLenAtDash() != 0 {
-				return usagef("put the file after --, as in rexdiff merge -- FILE")
+				return usagef("put the file after --, as in rift merge -- FILE")
 			}
 			if len(args) > 1 {
 				return usagef("merge accepts one path after --")
@@ -181,15 +167,65 @@ func newMergeCmd(runner commandRunner, session func() (string, error)) *cobra.Co
 		},
 		ValidArgsFunction: cobra.FixedCompletions(nil, cobra.ShellCompDirectiveDefault),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var options diffOptions
-			var err error
-			if options.session, err = session(); err != nil {
-				return err
-			}
-			options.paths = args
-			return runner(cmd.Context(), cliOptions{diffOptions: options, command: "merge"})
+			return runner(cmd.Context(), cliOptions{diffOptions: diffOptions{paths: args}, command: "merge"})
 		},
 	}
+}
+
+// newRexCmd groups the commands that set rift up in Rex.
+func newRexCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "rex",
+		Short: "Add rift's actions to Rex, or take them away",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
+	}
+	var platform, binary string
+	var dryRun, force bool
+	target := func(cmd *cobra.Command) (installOptions, error) {
+		return installTarget(platform, binary, dryRun, force, cmd.OutOrStdout())
+	}
+	install := &cobra.Command{
+		Use:   "install",
+		Short: "Install rift's Rex actions and load them from init.lua",
+		Long: "Copy rift's Lua actions into the rift folder of Rex's config folder and add\n" +
+			"require(\"rift\") to the end of init.lua, saving init.lua.bak first. Then reload\n" +
+			"Rex's config. Run it again after updating rift to update the actions.\n\n" +
+			"The actions are: Show Changes, Resolve Conflicts, and Compare File Between\n" +
+			"Revisions. Each one works on the Git repository of the focused terminal.",
+		Example: "  rift rex install\n  rift rex install --dry-run\n  rift rex install --platform windows --dry-run",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			options, err := target(cmd)
+			if err != nil {
+				return err
+			}
+			return installActions(cmd.Context(), options)
+		},
+	}
+	install.Flags().StringVar(&platform, "platform", "", "install the `unix` or `windows` actions (default: this system's)")
+	install.Flags().StringVar(&binary, "binary", "", "the rift binary the actions run (default: this one)")
+	_ = install.RegisterFlagCompletionFunc("platform", cobra.FixedCompletions([]string{"unix", "windows"}, cobra.ShellCompDirectiveNoFileComp))
+	uninstall := &cobra.Command{
+		Use:   "uninstall",
+		Short: "Remove rift's Rex actions and their line in init.lua",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			options, err := target(cmd)
+			if err != nil {
+				return err
+			}
+			return uninstallActions(cmd.Context(), options)
+		},
+	}
+	for _, sub := range []*cobra.Command{install, uninstall} {
+		sub.Flags().BoolVar(&dryRun, "dry-run", false, "show what would change without changing anything")
+		sub.Flags().BoolVar(&force, "force", false, "replace or remove action files you edited")
+	}
+	cmd.AddCommand(install, uninstall)
+	return cmd
 }
 
 // completeRevisions offers local branches, remote branches, and tags for --rev.

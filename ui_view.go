@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,14 +12,21 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const middleWidth = 3
+// The connector strip between the sides: wide enough for its curves to bend, and
+// narrower on small screens.
+const (
+	wideMiddleWidth   = 9
+	middleWidth       = 7
+	narrowMiddleWidth = 3
+)
 
 // viewLayout holds the columns where each part of the viewer starts and how wide it is.
 type viewLayout struct {
 	files       int // width of the file list, including its separator
 	before      int // first column of Before
 	sideWidth   int
-	middle      int // first column of the middle column
+	middle      int // first column of the connector strip
+	middleWidth int
 	after       int // first column of After
 	afterWidth  int
 	numberWidth int
@@ -32,11 +40,19 @@ func (v *diffView) layout() viewLayout {
 			layout.files = 0
 		}
 	}
-	rest := max(0, v.width-layout.files-middleWidth)
+	switch space := v.width - layout.files; {
+	case space >= 100:
+		layout.middleWidth = wideMiddleWidth
+	case space >= 60:
+		layout.middleWidth = middleWidth
+	default:
+		layout.middleWidth = narrowMiddleWidth
+	}
+	rest := max(0, v.width-layout.files-layout.middleWidth)
 	layout.before = layout.files
 	layout.sideWidth = rest / 2
 	layout.middle = layout.before + layout.sideWidth
-	layout.after = layout.middle + middleWidth
+	layout.after = layout.middle + layout.middleWidth
 	layout.afterWidth = rest - layout.sideWidth
 	layout.numberWidth = 1
 	for _, hunk := range v.file().Hunks {
@@ -60,17 +76,22 @@ func (v *diffView) View() tea.View {
 	lines = append(lines, v.header(layout))
 	fileList := v.fileList(layout)
 	palette := v.theme().syntax
-	for y := 0; y < v.height-2; y++ {
+	body := max(0, v.height-2)
+	var connectors []string
+	if v.useImage() {
+		connectors = placeholderStrip(bandImageID, layout.middleWidth, body)
+	} else {
+		connectors = v.connectors(layout, body)
+	}
+	beforeTop, afterTop := v.sideTop(sideBeforeIndex), v.sideTop(sideAfterIndex)
+	for y := 0; y < body; y++ {
 		var line strings.Builder
 		if layout.files > 0 {
 			line.WriteString(fileList[y])
 		}
-		row := v.pos.top + y
-		if row < len(v.rows) {
-			line.WriteString(v.renderRow(layout, row, palette))
-		} else {
-			line.WriteString(strings.Repeat(" ", v.width-layout.files))
-		}
+		line.WriteString(v.renderSideRow(layout, sideBeforeIndex, beforeTop+y, palette, layout.sideWidth))
+		line.WriteString(connectors[y])
+		line.WriteString(v.renderSideRow(layout, sideAfterIndex, afterTop+y, palette, layout.afterWidth))
 		lines = append(lines, line.String())
 	}
 	lines = append(lines, v.footer())
@@ -109,7 +130,7 @@ func (v *diffView) header(layout viewLayout) string {
 		return bar.Foreground(lipgloss.Color(ink)).Bold(true).Render(fit(text, width))
 	}
 	out.WriteString(label("Before", file.OldPath, theme.accent.ink, layout.sideWidth))
-	out.WriteString(bar.Render(strings.Repeat(" ", middleWidth)))
+	out.WriteString(bar.Render(strings.Repeat(" ", layout.middleWidth)))
 	out.WriteString(label("After", file.NewPath, theme.incoming.ink, layout.afterWidth))
 	return out.String()
 }
@@ -164,11 +185,31 @@ func statusInk(theme paneTheme, status string) string {
 	return theme.accent.ink
 }
 
-func (v *diffView) renderRow(layout viewLayout, index int, palette *chroma.Style) string {
+// kindColors returns the colors of a change block: blue when lines changed on both
+// sides, green when lines were only added, red when lines were only deleted.
+func kindColors(theme paneTheme, kind changeKind) (colors paneColors, word string) {
+	switch kind {
+	case added:
+		return theme.incoming, theme.incomingWord
+	case deleted:
+		return theme.current, theme.currentWord
+	}
+	return theme.accent, theme.accentWord
+}
+
+// renderSideRow draws the row at index in one side's list: a title, or one of that
+// side's lines. Past the end of the list it draws blank space.
+func (v *diffView) renderSideRow(layout viewLayout, side, index int, palette *chroma.Style, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if index < 0 || index >= len(v.sides[side]) {
+		return strings.Repeat(" ", width)
+	}
 	theme := v.theme()
-	row := v.rows[index]
-	cursor := index == v.pos.cursor && !v.focusFiles
-	width := v.width - layout.files
+	rowIndex := v.sides[side][index]
+	row := v.rows[rowIndex]
+	cursor := rowIndex == v.pos.cursor && !v.focusFiles
 	base := v.style()
 	if cursor {
 		base = base.Background(lipgloss.Color(theme.selection))
@@ -183,55 +224,82 @@ func (v *diffView) renderRow(layout viewLayout, index int, palette *chroma.Style
 		if cursor {
 			prefix = "▶ "
 		}
+		if side == sideAfterIndex {
+			prefix = " "
+		}
 		return base.Foreground(lipgloss.Color(ink)).Render(fit(prefix+visibleText(text, false), width))
 	}
-	before := v.renderSide(layout, row, line.Before, line.After, sideBefore, base, palette, layout.sideWidth)
-	after := v.renderSide(layout, row, line.After, line.Before, sideAfter, base, palette, layout.afterWidth)
-	return before + v.renderMiddle(row, line, base) + after
+	var rendered string
+	if side == sideBeforeIndex {
+		rendered = v.renderSide(layout, row, line.Before, line.After, sideBefore, cursor, base, palette, width)
+	} else {
+		rendered = v.renderSide(layout, row, line.After, line.Before, sideAfter, cursor, base, palette, width)
+	}
+	if kind, ok := v.insertions[side][index]; ok {
+		colors, _ := kindColors(theme, kind)
+		rendered = underline(rendered, colors.ink)
+	}
+	return rendered
 }
 
-// renderMiddle draws the column between the sides: the copy arrows on the first row of
-// the cursor's block, and a joining line on the first row of every other block.
-func (v *diffView) renderMiddle(row viewRow, line diffRow, base lipgloss.Style) string {
-	theme := v.theme()
-	changed := line.Before.Changed || line.After.Changed
-	if !changed {
-		return base.Render(strings.Repeat(" ", middleWidth))
+// underline draws a line in ink under a whole rendered row. It marks where the other
+// side added or deleted lines that this side doesn't have.
+func underline(rendered, ink string) string {
+	r, g, b := mustHex(ink).RGB255()
+	on := fmt.Sprintf("\x1b[4;58;2;%d;%d;%dm", r, g, b)
+	return on + strings.ReplaceAll(rendered, "\x1b[m", "\x1b[m"+on) + "\x1b[m"
+}
+
+// screenBlock is a change block's rows on screen, on each side, as [top, end).
+type screenBlock struct {
+	start                int // the block's first row in v.rows
+	beforeTop, beforeEnd int
+	afterTop, afterEnd   int
+}
+
+// visibleBlocks returns the change blocks that reach the screen, measured in screen
+// rows of each side. A side with no lines in a block gets an empty range where its
+// lines would go.
+func (v *diffView) visibleBlocks(height int) []screenBlock {
+	beforeTop, afterTop := v.sideTop(sideBeforeIndex), v.sideTop(sideAfterIndex)
+	var blocks []screenBlock
+	for _, start := range v.changes {
+		end := start
+		for end < len(v.rows) && v.rows[end].kind != unchanged && (end == start || !slices.Contains(v.changes, end)) {
+			end++
+		}
+		block := screenBlock{
+			start:     start,
+			beforeTop: v.sidePos[sideBeforeIndex][start] - beforeTop,
+			beforeEnd: v.sidePos[sideBeforeIndex][end] - beforeTop,
+			afterTop:  v.sidePos[sideAfterIndex][start] - afterTop,
+			afterEnd:  v.sidePos[sideAfterIndex][end] - afterTop,
+		}
+		if max(block.beforeEnd, block.afterEnd) < 0 || min(block.beforeTop, block.afterTop) > height {
+			continue
+		}
+		blocks = append(blocks, block)
 	}
-	rows := v.file().Hunks[row.hunk].Rows
-	first := row.index == 0 || !(rows[row.index-1].Before.Changed || rows[row.index-1].After.Changed)
-	if !first {
-		return base.Render(strings.Repeat(" ", middleWidth))
-	}
-	if _, start, _, ok := v.pos.changeBlock(); ok && !v.focusFiles && v.rowIndexInHunk() >= start {
-		if cursorHunk, _, _ := v.pos.rowAt(v.pos.cursor); cursorHunk == row.hunk && start == row.index {
-			left, right := v.canPut()
-			leftArrow, rightArrow := " ", " "
-			if left {
-				leftArrow = "<"
+	return blocks
+}
+
+// arrowRows returns the screen rows of the copy arrows on the cursor's block.
+func (v *diffView) arrowRows(height int) (toAfter, toBefore int, ok bool) {
+	if _, start, _, found := v.pos.changeBlock(); found && !v.focusFiles {
+		first := v.pos.cursor - (v.rowIndexInHunk() - start)
+		for _, block := range v.visibleBlocks(height) {
+			if block.start == first {
+				clamp := func(y int) int { return min(max(y, 0), height-1) }
+				return clamp(block.beforeTop), clamp(block.afterTop), true
 			}
-			if right {
-				rightArrow = ">"
-			}
-			return base.Foreground(lipgloss.Color(theme.accent.ink)).Bold(true).Render(leftArrow) +
-				base.Render(" ") + base.Foreground(lipgloss.Color(theme.incoming.ink)).Bold(true).Render(rightArrow)
 		}
 	}
-	left, right := " ", " "
-	if line.Before.Changed {
-		left = "─"
-	}
-	if line.After.Changed {
-		right = "─"
-	}
-	return base.Foreground(lipgloss.Color(theme.accent.ink)).Render(left) +
-		base.Foreground(lipgloss.Color(theme.muted)).Render("─") +
-		base.Foreground(lipgloss.Color(theme.incoming.ink)).Render(right)
+	return 0, 0, false
 }
 
-// renderSide draws one side of a row: line number, a colored border around changed
-// lines (blue for lines leaving Before, green for lines going into After), and the text.
-func (v *diffView) renderSide(layout viewLayout, row viewRow, line, opposite diffLine, after bool, base lipgloss.Style, palette *chroma.Style, width int) string {
+// renderSide draws one side of a row: line number, a marker on changed lines in the
+// block's color, and the text on the block's tint.
+func (v *diffView) renderSide(layout viewLayout, row viewRow, line, opposite diffLine, after, cursor bool, base lipgloss.Style, palette *chroma.Style, width int) string {
 	theme := v.theme()
 	if width <= 0 {
 		return ""
@@ -239,18 +307,22 @@ func (v *diffView) renderSide(layout viewLayout, row viewRow, line, opposite dif
 	if line.Number == 0 {
 		return base.Render(strings.Repeat(" ", width))
 	}
-	ink, emphasis := theme.accent.ink, theme.accentWord
-	if after {
-		ink, emphasis = theme.incoming.ink, theme.incomingWord
-	}
+	colors, emphasis := kindColors(theme, row.kind)
 	number := fmt.Sprintf("%*d ", layout.numberWidth+1, line.Number)
-	numberStyle := base.Foreground(lipgloss.Color(theme.muted))
-	leftBorder, rightBorder := " ", " "
+	// A changed line is tinted across the whole side, number included, so its color runs
+	// straight into its band in the connector strip. A bar beside the number marks it.
+	marker := " "
 	if line.Changed {
-		leftBorder, rightBorder = "▌", "▐"
-		numberStyle = base.Foreground(lipgloss.Color(ink))
+		marker = "▌"
+		if !cursor {
+			base = base.Background(lipgloss.Color(colors.tint))
+		}
 	}
-	gutter := numberStyle.Render(number) + base.Foreground(lipgloss.Color(ink)).Render(leftBorder)
+	numberStyle := base.Foreground(lipgloss.Color(theme.muted))
+	if line.Changed {
+		numberStyle = base.Foreground(lipgloss.Color(colors.ink))
+	}
+	gutter := numberStyle.Render(number) + base.Foreground(lipgloss.Color(colors.ink)).Render(marker)
 	textWidth := width - ansi.StringWidth(number) - 2
 	if textWidth <= 0 {
 		return ansi.Truncate(gutter, width, "")
@@ -267,7 +339,7 @@ func (v *diffView) renderSide(layout viewLayout, row viewRow, line, opposite dif
 	text := renderLineText(line, opposite, tokens, palette, base, emphasis, !line.Changed)
 	body := ansi.Cut(text, v.horizontal, v.horizontal+textWidth)
 	padding := base.Render(strings.Repeat(" ", max(0, textWidth-ansi.StringWidth(body))))
-	return gutter + body + padding + base.Foreground(lipgloss.Color(ink)).Render(rightBorder)
+	return gutter + body + padding + base.Render(" ")
 }
 
 // renderLineText colors a line's syntax, marks the words that changed, and dims
@@ -324,7 +396,7 @@ func (v *diffView) footer() string {
 		left = " " + v.status
 		leftStyle = bar.Foreground(lipgloss.Color(theme.warning.ink))
 	}
-	hints := []string{"]/[ change"}
+	hints := []string{"= align", "]/[ change"}
 	if v.showFiles() {
 		hints = append(hints, "}/{ file", "tab files")
 	}

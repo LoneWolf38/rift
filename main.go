@@ -8,32 +8,29 @@ import (
 	"syscall"
 )
 
-// Environment variables that tell a rexdiff process Rex started in a pane what to do.
-// They keep internal entry points out of the command line, its help, and completions.
-const (
-	envPane   = "REXDIFF_PANE"   // a merge pane's role
-	envSocket = "REXDIFF_SOCKET" // the merge controller's socket
-	envInline = "REXDIFF_INLINE" // run the diff viewer in this terminal
-	envStatus = "REXDIFF_STATUS" // where the inline viewer records its exit status
-)
+// envAction is set by the Rex actions that `rift rex install` adds. They run rift in a
+// split that closes when rift exits cleanly, so rift then always exits 0 and, after an
+// error, waits for Enter to keep the message on screen.
+const envAction = "RIFT_ACTION"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code, err := start(ctx, os.Args[1:])
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "rexdiff:", err)
+		fmt.Fprintln(os.Stderr, "rift:", err)
+	}
+	if os.Getenv(envAction) != "" {
+		if err != nil {
+			fmt.Fprint(os.Stderr, "\nPress Enter to close.")
+			fmt.Fscanln(os.Stdin)
+		}
+		code = 0
 	}
 	os.Exit(code)
 }
 
 func start(ctx context.Context, args []string) (int, error) {
-	if role := os.Getenv(envPane); role != "" {
-		if err := runPane(ctx, os.Getenv(envSocket), paneRole(role)); err != nil {
-			return 1, err
-		}
-		return 0, nil
-	}
 	return executeCLI(ctx, args, run, nil)
 }
 

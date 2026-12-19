@@ -195,7 +195,7 @@ func writeSide(path, expected, content string) error {
 	return err
 }
 
-var errStale = errors.New("File changed on disk; reopen rexdiff to see it")
+var errStale = errors.New("File changed on disk; reopen rift to see it")
 
 // spliceBlock returns target with the block's lines replaced by the source's lines.
 func spliceBlock(sourceText, targetText string, rows []diffRow, start, end int, toAfter bool) (string, int, error) {

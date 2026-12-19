@@ -16,11 +16,9 @@ import (
 )
 
 type diffOptions struct {
-	session    string
 	cached     bool
 	noIndex    bool
 	localFiles bool
-	inline     bool
 	revs       []string
 	paths      []string
 }

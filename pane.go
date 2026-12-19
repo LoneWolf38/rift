@@ -1,13 +1,9 @@
 package main
 
 import (
-	"context"
-	"encoding/gob"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -18,15 +14,15 @@ import (
 	"github.com/sergi/go-diff/diffmatchpatch"
 )
 
+// paneModel draws one pane of the merge editor: Incoming, Current, or Result. The
+// merge app hosts all three in one program and hands each its region of the screen.
 type paneModel struct {
-	role       paneRole
-	connection net.Conn
-	decoder    *gob.Decoder
-	encoder    *gob.Encoder
-	body       viewport.Model
-	width      int
-	height     int
-	status     string
+	role   paneRole
+	sender func(paneAction) error // delivers the pane's actions to the merge controller
+	body   viewport.Model
+	width  int
+	height int
+	status string
 	themeState
 	focused     bool
 	pointer     tea.Position
@@ -34,108 +30,54 @@ type paneModel struct {
 	mergeSyntax mergeSyntaxState
 }
 
-type paneClosed struct{}
-
-func runPane(ctx context.Context, socket string, role paneRole) error {
-	if role.label() == "" {
-		return fmt.Errorf("unknown pane %q", role)
-	}
-	dialer := net.Dialer{Timeout: rexTimeout}
-	connection, err := dialer.DialContext(ctx, "unix", socket)
-	if err != nil {
-		return err
-	}
-	defer connection.Close()
-	model := &paneModel{
-		role: role, connection: connection, body: viewport.New(),
-		decoder: gob.NewDecoder(connection), encoder: gob.NewEncoder(connection),
-	}
-	connection.SetWriteDeadline(time.Now().Add(rexTimeout))
-	if err := model.encoder.Encode(role); err != nil {
-		return err
-	}
-	connection.SetWriteDeadline(time.Time{})
-
-	_, err = tea.NewProgram(model, tea.WithContext(ctx), tea.WithFilter(filterPaneMotion)).Run()
-	if ctx.Err() != nil {
+// apply shows a new state from the controller and starts highlighting it.
+func (m *paneModel) apply(state viewerState) tea.Cmd {
+	m.status = state.Status
+	if state.Merge == nil {
 		return nil
 	}
-	return err
+	m.merge = state.Merge
+	return m.requestMergeSyntax()
 }
 
-func filterPaneMotion(model tea.Model, msg tea.Msg) tea.Msg {
-	motion, ok := msg.(tea.MouseMotionMsg)
-	if !ok {
-		return msg
-	}
-	pane, ok := model.(*paneModel)
-	if ok && pane.buttonAt(motion.X, motion.Y) == pane.buttonAt(pane.pointer.X, pane.pointer.Y) {
-		return nil
-	}
-	return msg
-}
-
-func (m *paneModel) Init() tea.Cmd {
-	return tea.Batch(m.readState, requestTerminalColors())
-}
-
-func (m *paneModel) readState() tea.Msg {
-	var state viewerState
-	if err := m.decoder.Decode(&state); err != nil {
-		return paneClosed{}
-	}
-	return state
-}
-
-func (m *paneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+// Update handles a message for this pane. Its coordinates are relative to the pane.
+func (m *paneModel) Update(msg tea.Msg) tea.Cmd {
 	if m.handleColorMsg(msg) {
-		return m, nil
+		return nil
 	}
 	switch msg := msg.(type) {
-	case paneClosed:
-		return m, tea.Quit
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.body.SetWidth(m.width)
 		m.body.SetHeight(mergeBodyHeight(m.role, m.height))
 		if m.send(paneAction{Key: "resize", Step: m.body.Height()}) != nil {
-			return m, tea.Quit
+			return nil
 		}
-	case tea.FocusMsg:
-		m.focused = true
-		// Rex may have changed the block's theme while the pane was unfocused.
-		return m, requestTerminalColors()
 	case tea.BlurMsg:
-		m.focused = false
 		m.pointer = tea.Position{X: -1, Y: -1}
 	case tea.MouseMotionMsg:
 		m.pointer = tea.Position{X: msg.X, Y: msg.Y}
-	case viewerState:
-		var highlight tea.Cmd
-		if msg.Merge != nil {
-			m.merge = msg.Merge
-			highlight = m.requestMergeSyntax()
-		}
-		m.status = msg.Status
-		return m, tea.Batch(m.readState, highlight)
 	case mergeSyntaxResult:
+		if msg.role != m.role {
+			return nil
+		}
 		m.mergeSyntax.pending = false
 		if msg.path == m.merge.Path && slices.Equal(msg.source, m.mergeSyntax.source) {
 			m.mergeSyntax.tokens = msg.tokens
 		}
-		return m, m.startMergeSyntax()
+		return m.startMergeSyntax()
 	case tea.KeyPressMsg:
 		if action := mergeKey(msg); action.Key != "" && m.send(action) != nil {
-			return m, tea.Quit
+			return nil
 		}
 	case tea.PasteMsg:
 		if m.role == resultPane && m.send(paneAction{Key: "paste", Text: msg.Content}) != nil {
-			return m, tea.Quit
+			return nil
 		}
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft {
 			if action := m.mergeClick(msg.X, msg.Y); action.Key != "" && m.send(action) != nil {
-				return m, tea.Quit
+				return nil
 			}
 		}
 	case tea.MouseWheelMsg:
@@ -146,17 +88,17 @@ func (m *paneModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			step = 3
 		}
 		if step != 0 && m.send(paneAction{Key: "wheel", Step: step}) != nil {
-			return m, tea.Quit
+			return nil
 		}
 	}
-	return m, nil
+	return nil
 }
 
 func (m *paneModel) send(action paneAction) error {
-	m.connection.SetWriteDeadline(time.Now().Add(rexTimeout))
-	err := m.encoder.Encode(action)
-	m.connection.SetWriteDeadline(time.Time{})
-	return err
+	if m.sender == nil {
+		return nil
+	}
+	return m.sender(action)
 }
 
 func highlightLines(path string, source []string) [][]chroma.Token {

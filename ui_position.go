@@ -33,14 +33,6 @@ func (position *diffPosition) selectFile(files []diffFile, index int) {
 	position.follow()
 }
 
-// scroll moves the view and keeps the cursor on screen.
-func (position *diffPosition) scroll(delta int) {
-	position.top = min(position.rowCount-1, max(0, position.top+delta))
-	if position.height > 0 {
-		position.cursor = min(max(position.cursor, position.top), position.top+position.height-1, position.rowCount-1)
-	}
-}
-
 // moveCursor moves the cursor and scrolls just enough to keep it on screen.
 func (position *diffPosition) moveCursor(delta int) {
 	position.cursor = min(position.rowCount-1, max(0, position.cursor+delta))

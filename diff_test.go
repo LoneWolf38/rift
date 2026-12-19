@@ -12,7 +12,7 @@ import (
 
 func fixtureGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	base := []string{"-C", dir, "-c", "user.name=rexdiff test", "-c", "user.email=test@example.invalid",
+	base := []string{"-C", dir, "-c", "user.name=rift test", "-c", "user.email=test@example.invalid",
 		"-c", "commit.gpgsign=false", "-c", "core.fileMode=true"}
 	command := exec.Command("git", append(base, args...)...)
 	command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "LC_ALL=C")

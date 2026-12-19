@@ -20,10 +20,6 @@ func TestCursorStaysVisible(t *testing.T) {
 	if position.cursor != 1 || position.top != 1 {
 		t.Fatalf("cursor %d top %d after moving up", position.cursor, position.top)
 	}
-	position.scroll(10)
-	if position.top != 11 || position.cursor != 11 {
-		t.Fatalf("scrolling left the cursor off screen: cursor %d top %d", position.cursor, position.top)
-	}
 	position.moveCursor(100)
 	if position.cursor != 20 {
 		t.Fatalf("cursor passed the last row: %d", position.cursor)
