@@ -108,20 +108,31 @@ func TestMergeEditorScrollsSidesAndResultTogether(t *testing.T) {
 		}
 	}
 	app, _ := testMergeApp(t, base.String(), local.String(), base.String(), local.String())
+	cols := app.columns()
 	app.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
-	if app.sideTop != 1 || app.middleTop() != 1 {
-		t.Fatalf("after j: sides at %d, Result at %d", app.sideTop, app.middleTop())
+	if app.tops != [3]int{1, 1, 1} {
+		t.Fatalf("j scrolled the columns to %v", app.tops)
 	}
-	app.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
-	if app.sideTop != 4 {
-		t.Fatalf("after the wheel: sides at %d", app.sideTop)
+	// The wheel scrolls only the column under it, and over a strip both beside it.
+	app.Update(tea.MouseWheelMsg{X: cols.middle + 2, Y: 5, Button: tea.MouseWheelDown})
+	if app.tops != [3]int{1, 4, 1} {
+		t.Fatalf("wheel over Result: %v", app.tops)
 	}
-	// Remote has fillers for Local's three added lines, so past them both columns and
-	// Result show the same line.
-	app.scrollSides(20 - app.sideTop)
-	row := app.merged.sides[app.sideTop]
-	if app.merged.local[row.local] != app.merged.middle[app.middleTop()].text {
-		t.Fatalf("Local %q beside Result %q", app.merged.local[row.local], app.merged.middle[app.middleTop()].text)
+	app.Update(tea.MouseWheelMsg{X: cols.remote + 2, Y: 5, Button: tea.MouseWheelDown})
+	if app.tops != [3]int{1, 4, 4} {
+		t.Fatalf("wheel over Remote: %v", app.tops)
+	}
+	app.Update(tea.MouseWheelMsg{X: cols.leftStrip, Y: 5, Button: tea.MouseWheelDown})
+	if app.tops != [3]int{4, 7, 4} {
+		t.Fatalf("wheel over the left strip: %v", app.tops)
+	}
+	// = brings Local and Remote level with Result's top line. Remote lacks Local's three
+	// added lines, so the same text sits three lines higher in it.
+	app.scrollColumns(20-app.tops[middleColumn], middleColumn)
+	app.Update(tea.KeyPressMsg{Code: '=', Text: "="})
+	want := app.merged.middle[app.middleTop()].text
+	if app.merged.local[app.localTop()] != want || app.merged.remote[app.remoteTop()] != want || app.remoteTop() != 17 {
+		t.Fatalf("after =: tops %v, Result %q", app.tops, want)
 	}
 }
 

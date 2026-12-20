@@ -9,7 +9,8 @@
 - `diff.go`, `diff_apply.go`: run `git diff`, parse patches, and copy blocks between sides.
 - `ui_*.go`: the diff viewer, one Bubble Tea program that runs in the current terminal.
 - `merge_*.go`, `pane*.go`: the merge editor, also one Bubble Tea program. `merge_app.go` runs it from one `mergeController`; `merge_layout.go` aligns Local, Result and Remote from Git diffs against the merge base, and `merge_columns.go` draws the three columns and their bands. `ui_bands.go` draws bands as Kitty images for both programs.
-- `pane_theme.go`: builds every color from the terminal's reported theme.
+- `pane_theme.go`: builds every color from the terminal's reported theme, under the config's colors.
+- `config.go`: reads the Ghostty-style `~/.config/rift/config` (colors, theme files, connectors, keybinds); `rift config` checks it.
 - `install.go`, `actions/`: `rift rex install` embeds `actions/` and copies `common/` plus `unix/` or `windows/` into `<Rex config>/rift/`. Lua shared by both platforms goes in `actions/common/core.lua`; each platform's `init.lua` registers the actions with its binary path.
 
 Put tests next to the code they exercise in `_test.go` files.

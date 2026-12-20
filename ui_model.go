@@ -23,6 +23,7 @@ type diffView struct {
 	sidePos       [2][]int // per side and row, the index in sides of the first row at or after it
 	sideTops      [2]int   // per side, the index in sides of the row at the top of the screen
 	connectorMode connectorMode
+	keys          keymap    // the config's keybinds
 	bands         bandImage // the strip's image, in terminals with Kitty graphics
 	// per side, the rows just above where a block added or deleted lines on the other
 	// side, with the kind of that block: they're underlined in its color
@@ -79,9 +80,10 @@ func newDiffView(ctx context.Context, editor *diffEditor, files []diffFile) *dif
 	view := &diffView{
 		ctx: ctx, editor: editor, files: files,
 		tokens: make(map[tokenKey][][]chroma.Token), revisions: make([]int, len(files)),
-		connectorMode: connectorModeFromEnv(),
+		connectorMode: connectorModeFromEnv(), keys: newKeymap(diffActions, activeConfig.keybinds),
 	}
 	view.selectFile(0)
+	view.status = activeConfig.summary()
 	return view
 }
 
@@ -421,7 +423,7 @@ func (v *diffView) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Rex may have changed the theme while the viewer was in the background.
 		return v, requestTerminalColors()
 	case tea.KeyPressMsg:
-		if v.key(msg.String()) {
+		if key := v.keys.translate(msg.String()); key != "" && v.key(key) {
 			return v, tea.Quit
 		}
 	case tea.MouseClickMsg:

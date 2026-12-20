@@ -77,7 +77,8 @@ func newRootCmd(runner commandRunner) *cobra.Command {
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.HiddenDefaultCmd = false
-	root.AddCommand(newDiffCmd(runner), newMergeCmd(runner), newRexCmd())
+	root.AddCommand(newDiffCmd(runner), newMergeCmd(runner), newRexCmd(), newConfigCmd())
+	root.PersistentPreRun = func(cmd *cobra.Command, args []string) { loadActiveConfig() }
 	return root
 }
 
@@ -170,6 +171,51 @@ func newMergeCmd(runner commandRunner) *cobra.Command {
 			return runner(cmd.Context(), cliOptions{diffOptions: diffOptions{paths: args}, command: "merge"})
 		},
 	}
+}
+
+// newConfigCmd groups the commands that help with rift's config file.
+func newConfigCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "config",
+		Short: "Show where rift's config lives, check it, and list keybinds",
+		Long: "rift reads a Ghostty-style config: key = value lines, # comments, and repeatable\n" +
+			"keys such as palette and keybind. See the README for every key.",
+	}
+	path := &cobra.Command{
+		Use:   "path",
+		Short: "Print the config file's path",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fmt.Fprintln(cmd.OutOrStdout(), activeConfig.path)
+			return nil
+		},
+	}
+	validate := &cobra.Command{
+		Use:   "validate",
+		Short: "Check the config file and its theme",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(activeConfig.problems) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No problems in", activeConfig.path)
+				return nil
+			}
+			for _, problem := range activeConfig.problems {
+				fmt.Fprintln(cmd.OutOrStdout(), problem)
+			}
+			return exitError{code: 1, err: fmt.Errorf("%s in %s", plural(len(activeConfig.problems), "problem"), activeConfig.path)}
+		},
+	}
+	list := &cobra.Command{
+		Use:   "list-keybinds",
+		Short: "List every action and the keys bound to it",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fmt.Fprintln(cmd.OutOrStdout(), listKeybinds(activeConfig.keybinds))
+			return nil
+		},
+	}
+	cmd.AddCommand(path, validate, list)
+	return cmd
 }
 
 // newRexCmd groups the commands that set rift up in Rex.

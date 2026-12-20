@@ -34,6 +34,8 @@ type paneTheme struct {
 	neutral, accent, incoming, current, warning paneColors
 	incomingWord, currentWord, accentWord       string
 	syntax                                      *chroma.Style
+	// the terminal colors the config sets while rift runs; nil leaves the terminal's
+	background, foreground color.Color
 }
 
 // termColors holds the colors the terminal reported. A nil entry was not reported.
@@ -147,6 +149,21 @@ func themeFromTerminal(t termColors) paneTheme {
 	if t.bg != nil {
 		light = !isDarkColor(toColorful(t.bg))
 	}
+	// The config's colors, and its theme's for this kind of terminal, win over what the
+	// terminal reported.
+	settings := activeConfig.colorsFor(light)
+	if settings.background != nil {
+		t.bg = settings.background
+		light = !isDarkColor(toColorful(t.bg))
+	}
+	if settings.foreground != nil {
+		t.fg = settings.foreground
+	}
+	for i, c := range settings.palette {
+		if c != nil {
+			t.ansi[i] = c
+		}
+	}
 	fallback := darkFallback
 	if light {
 		fallback = lightFallback
@@ -203,6 +220,25 @@ func themeFromTerminal(t termColors) paneTheme {
 	theme.incomingWord = ink(ansiGreen).BlendRgb(bg, 0.65).Hex()
 	theme.currentWord = ink(ansiRed).BlendRgb(bg, 0.65).Hex()
 	theme.accentWord = ink(ansiBlue).BlendRgb(bg, 0.65).Hex()
+	// Colors the config names directly replace the ones taken from the palette.
+	tone := func(c color.Color, colors *paneColors, word *string) {
+		if c == nil {
+			return
+		}
+		hue := toColorful(c)
+		*colors = toneColors(hue, fg, bg)
+		if word != nil {
+			*word = hue.BlendRgb(bg, 0.65).Hex()
+		}
+	}
+	tone(settings.added, &theme.incoming, &theme.incomingWord)
+	tone(settings.deleted, &theme.current, &theme.currentWord)
+	tone(settings.modified, &theme.accent, &theme.accentWord)
+	tone(settings.conflict, &theme.warning, nil)
+	if settings.selection != nil {
+		theme.selection = toColorful(settings.selection).Hex()
+	}
+	theme.background, theme.foreground = settings.background, settings.foreground
 	theme.syntax = syntaxStyle(fg, muted, ink)
 	return theme
 }

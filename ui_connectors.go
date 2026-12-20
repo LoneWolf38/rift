@@ -27,8 +27,11 @@ const (
 
 func connectorModeFromEnv() connectorMode {
 	switch mode := connectorMode(strings.ToLower(strings.TrimSpace(os.Getenv("RIFT_CONNECTORS")))); mode {
-	case fillConnectors, brailleConnectors, blockConnectors:
+	case fillConnectors, brailleConnectors, blockConnectors, imageConnectors:
 		return mode
+	}
+	if activeConfig.connectors != "" {
+		return connectorMode(activeConfig.connectors)
 	}
 	return imageConnectors
 }

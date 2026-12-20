@@ -77,6 +77,7 @@ func runMerge(ctx context.Context, options diffOptions) (int, error) {
 	merge := &mergeController{
 		ctx: ctx, repo: repo, direct: len(options.paths) != 0,
 		height: make(map[paneRole]int), top: make(map[paneRole]int), left: make(map[paneRole]int),
+		status: activeConfig.summary(),
 	}
 	if merge.direct {
 		path, err := repo.relativePath(cwd, options.paths[0])

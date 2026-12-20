@@ -14,8 +14,8 @@ import (
 // The merge editor's main view: Local on the left, the merged Result in the middle and
 // Remote on the right, drawn like the diff viewer. One header row names the columns,
 // changed lines are tinted with a bar beside their number, strips of bands join the
-// columns, and the footer shows where you are and the keys. The columns scroll together
-// but each runs on without filler rows, so they drift apart and the bands bend.
+// columns, and the footer shows where you are and the keys. Each column scrolls on its
+// own, so they drift apart and the bands bend to follow.
 
 // mergeColumns is where each part of the view sits, in screen columns.
 type mergeColumns struct {
@@ -65,7 +65,7 @@ func (a *mergeApp) rebuild() {
 		return
 	}
 	if a.mergedKey.file != c.file {
-		a.sideTop, a.middleShift = 0, 0
+		a.tops = [3]int{}
 		a.sideTokens = [3][][]chroma.Token{
 			highlightLines(c.file.path, layout.local), highlightLines(c.file.path, layout.remote), highlightLines(c.file.path, layout.base),
 		}
@@ -85,69 +85,80 @@ type mergeLayoutKey struct {
 	editing bool
 }
 
+// The three columns scroll independently, like the diff viewer's sides: tops holds the
+// first line on screen of Local, Result and Remote.
+const (
+	localColumn = iota
+	middleColumn
+	remoteColumn
+)
+
+// columnLength is how many lines a column has.
+func (a *mergeApp) columnLength(column int) int {
+	switch column {
+	case localColumn:
+		return len(a.merged.local)
+	case remoteColumn:
+		return len(a.merged.remote)
+	}
+	return len(a.merged.middle)
+}
+
 func (a *mergeApp) clampScroll() {
 	if a.merged == nil {
 		return
 	}
-	a.sideTop = max(0, min(a.sideTop, len(a.merged.sides)-a.bodyRows()))
-	// Past the last aligned row there is nothing more to bring level.
-	if len(a.merged.sides) == 0 {
-		a.sideTop = 0
+	for column := range a.tops {
+		a.tops[column] = max(0, min(a.tops[column], a.columnLength(column)-a.bodyRows()))
 	}
 }
 
-// localTop and remoteTop are the first Local and Remote lines on screen: the first at
-// or below the top aligned row. Each side then runs on without fillers, so the columns
-// drift apart like the diff viewer's sides and the bands bend to follow.
-func (a *mergeApp) localTop() int  { return a.sideStart(false) }
-func (a *mergeApp) remoteTop() int { return a.sideStart(true) }
+func (a *mergeApp) localTop() int  { return a.tops[localColumn] }
+func (a *mergeApp) middleTop() int { return a.tops[middleColumn] }
+func (a *mergeApp) remoteTop() int { return a.tops[remoteColumn] }
 
-func (a *mergeApp) sideStart(remote bool) int {
-	layout := a.merged
-	for i := a.sideTop; i < len(layout.sides); i++ {
-		line := layout.sides[i].local
-		if remote {
-			line = layout.sides[i].remote
-		}
-		if line >= 0 {
-			return line
-		}
+// scrollColumns scrolls the given columns by step lines each.
+func (a *mergeApp) scrollColumns(step int, columns ...int) {
+	for _, column := range columns {
+		a.tops[column] += step
 	}
-	if remote {
-		return len(layout.remote)
-	}
-	return len(layout.local)
-}
-
-// middleTop is the first Result row on screen: the row level with the top side row,
-// moved by however far the cursor pushed Result on its own.
-func (a *mergeApp) middleTop() int {
-	layout := a.merged
-	top := len(layout.middle)
-	if a.sideTop < len(layout.sides) {
-		top = layout.sides[a.sideTop].middle
-	}
-	return max(0, min(top+a.middleShift, len(layout.middle)-1))
-}
-
-func (a *mergeApp) scrollSides(step int) {
-	a.sideTop += step
-	a.middleShift = 0
 	a.clampScroll()
 }
 
-// followConflict scrolls the selected conflict to near the top of the screen.
-func (a *mergeApp) followConflict() {
-	if a.merged == nil || a.controller.draft.active() == nil {
-		return
-	}
-	selected := a.controller.draft.selected + 1
-	for _, chunk := range a.merged.chunks {
-		if chunk.conflict == selected {
-			a.sideTop, a.middleShift = chunk.sides.start-3, 0
-			a.clampScroll()
-			return
+// scrollAll scrolls every column by step lines.
+func (a *mergeApp) scrollAll(step int) {
+	a.scrollColumns(step, localColumn, middleColumn, remoteColumn)
+}
+
+// alignColumns brings Local and Remote level with Result's top line, as = does in the
+// diff viewer.
+func (a *mergeApp) alignColumns() {
+	layout := a.merged
+	top := a.middleTop()
+	local, remote := len(layout.local), len(layout.remote)
+	for _, row := range layout.sides {
+		if row.middle < top {
+			continue
 		}
+		if row.local >= 0 && local == len(layout.local) {
+			local = row.local
+		}
+		if row.remote >= 0 && remote == len(layout.remote) {
+			remote = row.remote
+		}
+		if local < len(layout.local) && remote < len(layout.remote) {
+			break
+		}
+	}
+	a.tops[localColumn], a.tops[remoteColumn] = local, remote
+	a.clampScroll()
+}
+
+// followConflict brings the selected conflict near the top of every column.
+func (a *mergeApp) followConflict() {
+	if chunk, ok := a.selectedChunk(); ok {
+		a.tops = [3]int{chunk.local.start - 3, chunk.middle.start - 3, chunk.remote.start - 3}
+		a.clampScroll()
 	}
 }
 
@@ -164,9 +175,9 @@ func (a *mergeApp) followCursor() {
 		}
 		top, body := a.middleTop(), a.bodyRows()
 		if i < top {
-			a.middleShift -= top - i
+			a.tops[middleColumn] = i
 		} else if i >= top+body {
-			a.middleShift += i - (top + body - 1)
+			a.tops[middleColumn] = i - body + 1
 		}
 		return
 	}
@@ -176,26 +187,42 @@ func (a *mergeApp) followCursor() {
 func (a *mergeApp) columnsKey(action paneAction) tea.Cmd {
 	c := a.controller
 	reviewing := c.editMode == mergeReviewMode && c.confirm == ""
+	if reviewing && action.Key == "key" {
+		// The config's keybinds apply while reviewing; editing keeps Vim's keys.
+		key := a.keys.translate(action.Stroke)
+		if key == "" {
+			return nil
+		}
+		if key != action.Stroke {
+			action.Stroke, action.Text = key, ""
+			if len(key) == 1 {
+				action.Text = key
+			}
+		}
+	}
 	if reviewing {
 		body := a.bodyRows()
 		switch action.Stroke {
 		case "j", "down":
-			a.scrollSides(1)
+			a.scrollAll(1)
 			return nil
 		case "k", "up":
-			a.scrollSides(-1)
+			a.scrollAll(-1)
 			return nil
 		case "pgdown", "space", "ctrl+d":
-			a.scrollSides(max(1, body-2))
+			a.scrollAll(max(1, body-2))
 			return nil
 		case "pgup", "ctrl+u":
-			a.scrollSides(-max(1, body-2))
+			a.scrollAll(-max(1, body-2))
 			return nil
 		case "g", "home":
-			a.scrollSides(-a.sideTop)
+			a.tops = [3]int{}
 			return nil
 		case "G", "end":
-			a.scrollSides(len(a.merged.sides))
+			a.scrollAll(len(a.merged.sides) + len(a.merged.middle))
+			return nil
+		case "=":
+			a.alignColumns()
 			return nil
 		case "tab", "shift+tab", "ctrl+t", "v":
 			return nil
@@ -267,6 +294,24 @@ func (a *mergeApp) columnsClick(x, y int) tea.Cmd {
 	return nil
 }
 
+// columnsAt returns the columns the wheel scrolls at screen column x: the column under
+// it, or over a strip the two columns beside it, as the diff viewer's strip scrolls
+// both sides.
+func (a *mergeApp) columnsAt(x int) []int {
+	cols := a.columns()
+	switch {
+	case x < cols.leftStrip:
+		return []int{localColumn}
+	case x < cols.middle:
+		return []int{localColumn, middleColumn}
+	case x < cols.rightStrip:
+		return []int{middleColumn}
+	case x < cols.remote:
+		return []int{middleColumn, remoteColumn}
+	}
+	return []int{remoteColumn}
+}
+
 // selectedChunk returns the chunk of the selected conflict.
 func (a *mergeApp) selectedChunk() (mergeChunk, bool) {
 	c := a.controller
@@ -294,6 +339,7 @@ func (a *mergeApp) arrowRows() (local, remote int, ok bool) {
 	remote = chunk.remote.start - a.remoteTop()
 	middle := chunk.middle.start - a.middleTop()
 	if max(local, remote, middle) < 0 || min(local, remote, middle) >= body {
+		// Every end of the band is off screen.
 		return 0, 0, false
 	}
 	clamp := func(row int) int { return max(0, min(row, body-1)) }
@@ -741,7 +787,7 @@ func (a *mergeApp) columnsFooter() string {
 	case c.editMode != mergeReviewMode:
 		hints = []string{"i insert", "3 keep block", "esc done", "ctrl+s stage"}
 	default:
-		hints = []string{"]/[ conflict", "1 >", "2 <", "3 both", "e edit", "u undo"}
+		hints = []string{"= align", "]/[ conflict", "1 >", "2 <", "3 both", "e edit", "u undo"}
 		if !c.direct {
 			hints = append(hints, "f files")
 		}

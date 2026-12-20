@@ -227,7 +227,9 @@ This works from any directory, inside or outside a Git repository. The first fil
 | Key | Action |
 | --- | --- |
 | ↑ / ↓, Enter | Select and open a file from the picker |
-| `j` / `k`, PgUp / PgDn, `g` / `G`, scroll wheel | Scroll all three columns (while reviewing) |
+| `j` / `k`, PgUp / PgDn, `g` / `G` | Scroll all three columns (while reviewing) |
+| Scroll wheel | Over a column, scroll just that column; over a strip, scroll the two columns beside it |
+| `=` | Bring Local and Remote level with Result's top line |
 | `]` / `[`, or click a conflict | Next / previous conflict, or that one |
 | `1` / `2` / `3` | Take Local / Remote / both (Local first) |
 | `u` | Undo the latest choice, or the latest edit in Normal mode |
@@ -267,7 +269,7 @@ rift merge -- src/report.go        # open one file directly
 
 **Local** is on the left, **Remote** on the right, and the merged **Result** in the middle, drawn like the diff viewer: one header row with each column's name, changed lines tinted with a bar beside their number, bands between the columns, and the footer with the conflict count and keys. Result starts from the working file, including any edits you already made.
 
-- **The columns scroll together** but each runs on without filler rows, so they drift apart and the bands bend from each change on Local or Remote to where it ended up in Result. Where a column has no lines in a change, the line above gets a colored underline.
+- **Each column scrolls on its own**, without filler rows, so they drift apart and the bands bend from each change on Local or Remote to where it ended up in Result. `]` / `[` brings all three to a conflict, and `=` lines Local and Remote up with Result. Where a column has no lines in a change, the line above gets a colored underline.
 - **Colors:** on Local and Remote, green is that side's own change, blue a line Result took from the other side, and red a line Result dropped. In Result, blue is a changed line, green an added line or a resolved conflict, and amber an open conflict, which shows the base's lines and has outlined bands to both sides.
 - **The selected conflict** gets `>` where its band leaves Local and `<` where it leaves Remote. Click `>` (or press `1`) to take Local, `<` (or `2`) to take Remote.
 - **Changed words** are highlighted against the base.
@@ -348,6 +350,46 @@ Each band is filled with the same tint as the lines it joins, so a change's colo
 ```sh
 export RIFT_CONNECTORS=fill
 ```
+
+## Configuration
+
+rift reads `~/.config/rift/config` (or `$XDG_CONFIG_HOME/rift/config`, `%AppData%\rift\config` on Windows, or the file in `$RIFT_CONFIG`). It's written like [Ghostty's config](https://ghostty.org/docs/config): one `key = value` per line, `#` comments, and keys such as `palette` and `keybind` repeated as often as you like. Without a config, rift takes every color from your terminal's theme.
+
+```ini
+# ~/.config/rift/config
+theme = light:Paper,dark:Night   # or just: theme = Night
+background = #1e1e2e
+palette = 4=#89b4fa
+added-color = #a6e3a1
+connectors = fill
+
+keybind = ctrl+n=next
+keybind = ctrl+p=previous
+keybind = n=unbind
+```
+
+| Key | Value |
+| --- | --- |
+| `theme` | A theme file in `~/.config/rift/themes/` (or an absolute path), or `light:NAME,dark:NAME` to follow the terminal's light or dark mode. The config's own colors win over the theme's. |
+| `background`, `foreground` | The terminal's colors while rift runs; rift sets them on start and restores yours on exit. Tints are blended against `background`. |
+| `palette` | `N=COLOR` for ANSI color 0–15. rift builds its colors from these: blue for changes, green for additions, red for deletions, yellow for conflicts. |
+| `added-color`, `deleted-color`, `modified-color`, `conflict-color` | Set those four directly instead. |
+| `selection-background` | The cursor row in the diff viewer. |
+| `connectors` | `image`, `fill`, `braille` or `blocks`, as for `RIFT_CONNECTORS`, which wins when set. |
+| `keybind` | `TRIGGER=ACTION`, `TRIGGER=unbind`, or `clear` to drop every default. |
+| `config-file` | Read another file here; a leading `?` makes it optional. |
+
+Colors are `#rrggbb`, `rrggbb`, `#rgb`, or a basic name such as `orange`. A theme file uses the same color keys, so a Ghostty theme's `background`, `foreground`, and `palette` lines work as they are.
+
+**Keybinds** use Ghostty's trigger names (`ctrl+shift+up`, `page_down`, `bracket_left`) as well as plain keys. An action can have several triggers; binding a new one keeps the defaults, so unbind those you want free. They apply in the diff viewer and while reviewing in the merge editor; editing Result keeps its Vim keys. Actions shared by both, such as `next`, `move_down`, `undo`, and `align`, work in each.
+
+```sh
+rift config path            # where rift looks
+rift config validate        # report mistakes, with line numbers
+rift config list-keybinds   # every action and its keys under your config
+```
+
+Mistakes never stop rift: the first one shows in the footer, and `rift config validate` lists them all.
 
 ## Exit status
 

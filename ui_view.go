@@ -68,6 +68,8 @@ func (v *diffView) View() tea.View {
 	view.AltScreen = true
 	view.ReportFocus = true
 	view.MouseMode = tea.MouseModeCellMotion
+	theme := v.theme()
+	view.BackgroundColor, view.ForegroundColor = theme.background, theme.foreground
 	if v.width <= 0 || v.height <= 0 {
 		return view
 	}

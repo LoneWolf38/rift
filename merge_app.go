@@ -28,12 +28,12 @@ type mergeApp struct {
 	merged        *mergeLayout
 	mergedKey     mergeLayoutKey
 	hunks         sideHunks
-	sideTop       int                 // the aligned Local/Remote row at the top of the screen
-	middleShift   int                 // how far Result is scrolled past the row level with sideTop
+	tops          [3]int              // the first line on screen of Local, Result and Remote
 	sideTokens    [3][][]chroma.Token // Local, Remote and the base, highlighted
 	middleTokens  [][]chroma.Token
 	bands         bandImage
 	connectorMode connectorMode
+	keys          keymap // the config's keybinds, used while reviewing
 }
 
 type paneRect struct{ x, y, width, height int }
@@ -43,7 +43,7 @@ func (r paneRect) contains(x, y int) bool {
 }
 
 func newMergeApp(controller *mergeController) *mergeApp {
-	app := &mergeApp{controller: controller, panes: make(map[paneRole]*paneModel), focus: resultPane, connectorMode: connectorModeFromEnv()}
+	app := &mergeApp{controller: controller, panes: make(map[paneRole]*paneModel), focus: resultPane, connectorMode: connectorModeFromEnv(), keys: newKeymap(mergeActions, activeConfig.keybinds)}
 	for _, role := range mergeRoles {
 		app.panes[role] = &paneModel{role: role, body: viewport.New(), sender: app.sender(role)}
 	}
@@ -171,12 +171,14 @@ func (a *mergeApp) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.MouseWheelMsg:
 		if open {
+			step := 0
 			switch msg.Button {
 			case tea.MouseWheelUp:
-				a.scrollSides(-3)
+				step = -3
 			case tea.MouseWheelDown:
-				a.scrollSides(3)
+				step = 3
 			}
+			a.scrollColumns(step, a.columnsAt(msg.X)...)
 			return a, nil
 		}
 	case tea.MouseMotionMsg:
@@ -254,6 +256,8 @@ func (a *mergeApp) View() tea.View {
 	if a.width <= 0 || a.height <= 0 {
 		return view
 	}
+	theme := a.theme()
+	view.BackgroundColor, view.ForegroundColor = theme.background, theme.foreground
 	if a.controller.file != nil && a.controller.draft != nil {
 		view.SetContent(a.columnsView())
 		return view
