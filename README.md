@@ -412,15 +412,22 @@ Mistakes never stop rift: the first one shows in the footer, and `rift config va
 
 ## Development
 
+The Makefile wraps the usual tasks; `make help` lists them all.
+
 ```sh
-go build ./...    # compile
-go test ./...     # run the tests
-go vet ./...      # static checks
-go fmt ./...      # format
-go run . --help   # try the CLI
+make build              # bin/rift, with the version from git describe
+make install            # install rift into Go's bin directory
+make test               # unit tests (make test TESTFLAGS='-run TestMerge -v')
+make test-race          # tests with the race detector
+make cover              # tests with a coverage summary (make cover-html to browse it)
+make check              # gofmt check, go vet, staticcheck if installed, and tests
+make release            # check, then archives for macOS, Linux and Windows plus checksums.txt in dist/
+make run ARGS='diff --cached'
 ```
 
-To try it, change a tracked file in a Git checkout, run `go install .`, and then run `rift diff -- path/to/file`. Stage the change and repeat with `rift diff --cached`. See [AGENTS.md](AGENTS.md) for project conventions.
+`make release VERSION=v1.2.0` sets the version; otherwise it comes from `git describe`. `make release-snapshot` builds the archives without running the checks, and `PLATFORMS='linux/amd64'` limits the targets.
+
+To try it, change a tracked file in a Git checkout, run `make install`, and then run `rift diff -- path/to/file`. Stage the change and repeat with `rift diff --cached`. See [AGENTS.md](AGENTS.md) for project conventions.
 
 ## License
 
