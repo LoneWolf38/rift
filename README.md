@@ -428,5 +428,3 @@ To try it, change a tracked file in a Git checkout, run `make install`, and then
 ## License
 
 [MIT](LICENSE) © 2026 LoneWolf38
-
-Rex and the Rex icon belong to Superlogical.
