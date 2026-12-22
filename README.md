@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="assets/logo.svg" alt="rift logo with the Superlogical Rex icon" width="160" height="160">
-</p>
-
-<h1 align="center">rift</h1>
+<h1 align="center">RIFT</h1>
 
 <p align="center">
   Side-by-side Git diffs, file comparisons, and a merge editor, right in your terminal.<br>
